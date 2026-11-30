@@ -1,0 +1,911 @@
+name: Deploy Cyber Monday 2026
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/deploy-cyber-monday-2026.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-black-friday-2026-preview-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Prepare and deploy dedicated campaign with rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/cm-payload
+          cat > /tmp/cm-payload/bootstrap.php <<'CM_EOF'
+          <?php
+          /**
+           * Plugin Name: EMDO — Cyber Monday 2026 (campaña preparada)
+           * Description: Landing de Cyber Monday y cortinilla pública diaria. No modifica precios, cupones, monedero ni carrito.
+           * Version: 1.0.0
+           * Author: El Mercado de Origen
+           *
+           * Copia independiente del tema para no sincronizar ni sustituir files de producción.
+           */
+          
+          if ( ! defined( 'ABSPATH' ) ) {
+          	exit;
+          }
+          
+          /**
+           * La landing ya utiliza la URL definitiva /black-friday-2026/.
+           * La landing mantiene su URL definitiva y su estructura separada.
+           * La cortinilla global usa el mismo JS con frecuencia máxima diaria.
+           */
+          function emdo_bf2026_requested_path(): string {
+          	if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+          		return '';
+          	}
+          	$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+          	$path = trim( (string) wp_parse_url( $uri, PHP_URL_PATH ), '/' );
+          	$base = trim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+          	if ( $base && 0 === strpos( $path, $base . '/' ) ) {
+          		$path = substr( $path, strlen( $base ) + 1 );
+          	}
+          	return $path;
+          }
+          
+          function emdo_bf2026_production_preview_route(): bool {
+          	return 'cyber-monday-2026' === emdo_bf2026_requested_path();
+          }
+          
+          // Conservar los enlaces compartidos de la antigua vista previa, sin contenido duplicado.
+          add_action( 'template_redirect', static function (): void {
+          	if ( ! in_array( emdo_bf2026_requested_path(), array( 'vista-previa-black-friday-2026', 'black-friday-2026' ), true ) ) {
+          		return;
+          	}
+          	wp_safe_redirect( home_url( '/cyber-monday-2026/' ), 302, 'EMDO Cyber Monday' );
+          	exit;
+          }, -101 );
+          
+          add_action( 'template_redirect', static function (): void {
+          	if ( ! emdo_bf2026_production_preview_route() ) {
+          		return;
+          	}
+          	$file = __DIR__ . '/emdo-cyber-monday-2026/landing.php';
+          	if ( ! is_readable( $file ) ) {
+          		status_header( 503 );
+          		wp_die( esc_html__( 'Vista previa temporalmente no disponible.', 'elmercadodeorigen' ), '', array( 'response' => 503 ) );
+          	}
+          	global $wp_query;
+          	if ( $wp_query instanceof WP_Query ) {
+          		$wp_query->is_404 = false;
+          	}
+          	status_header( 200 );
+          	nocache_headers();
+          	header( 'X-Robots-Tag: noindex, nofollow, noarchive', true );
+          	require $file;
+          	exit;
+          }, -100 );
+          
+          /**
+           * Mostrar en el escaparate una sola vez al día por navegador.
+           * Disponible desde cualquier página pública, sin excepciones en checkout
+           * ni carrito: el visitante solo la ve la primera vez del día.
+           */
+          function emdo_bf2026_global_curtain_eligible(): bool {
+          	if ( is_admin()
+          		|| wp_doing_ajax()
+          		|| ( defined( 'REST_REQUEST' ) && REST_REQUEST )
+          		|| ( defined( 'DOING_CRON' ) && DOING_CRON )
+          		|| is_feed()
+          		|| 'yes' !== get_option( 'emdo_cm2026_global_curtain_enabled', 'yes' ) ) {
+          		return false;
+          	}
+          	return true;
+          }
+          
+          add_action( 'wp_enqueue_scripts', static function (): void {
+          	$is_landing = emdo_bf2026_production_preview_route();
+          	if ( ! $is_landing && ! emdo_bf2026_global_curtain_eligible() ) {
+          		return;
+          	}
+          	$base_url = content_url( '/mu-plugins/emdo-cyber-monday-2026/' );
+          	$base_dir = __DIR__ . '/emdo-cyber-monday-2026/';
+          	// La hoja global solo contiene estilos de la cortinilla: no afecta al
+          	// tema ni al rendimiento de las páginas de producto/tienda.
+          	$css_file = $is_landing ? 'preview.css' : 'curtain.css';
+          	wp_dequeue_style( 'emdo-bf2026-preview' );
+          	wp_deregister_style( 'emdo-bf2026-preview' );
+          	wp_enqueue_style(
+          		'emdo-bf2026-preview',
+          		$base_url . $css_file,
+          		array(),
+          		is_readable( $base_dir . $css_file ) ? (string) filemtime( $base_dir . $css_file ) : '1.0'
+          	);
+          	wp_dequeue_script( 'emdo-bf2026-preview' );
+          	wp_deregister_script( 'emdo-bf2026-preview' );
+          	wp_enqueue_script(
+          		'emdo-bf2026-preview',
+          		$base_url . 'preview.js',
+          		array(),
+          		is_readable( $base_dir . 'preview.js' ) ? (string) filemtime( $base_dir . 'preview.js' ) : '1.0',
+          		true
+          	);
+          }, 999 );
+          
+          add_filter( 'body_class', static function ( array $classes ): array {
+          	if ( emdo_bf2026_production_preview_route() ) {
+          		$classes[] = 'emdo-bf2026-page';
+          	}
+          	return array_unique( $classes );
+          }, 999 );
+          
+          add_filter( 'pre_get_document_title', static function ( $title ) {
+          	return emdo_bf2026_production_preview_route()
+          		? 'Cyber Monday 2026 | El Mercado de Origen'
+          		: $title;
+          }, 999 );
+          
+          add_filter( 'wp_robots', static function ( array $robots ): array {
+          	if ( emdo_bf2026_production_preview_route() ) {
+          		unset( $robots['index'], $robots['follow'] );
+          		$robots['noindex']   = true;
+          		$robots['nofollow']  = true;
+          		$robots['noarchive'] = true;
+          	}
+          	return $robots;
+          }, 999 );
+          
+          // A published but unlinked page provides the native WordPress page context,
+          // so Woostify renders its regular desktop/mobile header, menus and cart.
+          add_filter( 'wp_sitemaps_posts_query_args', static function ( array $args, string $post_type ): array {
+          	if ( 'page' !== $post_type ) {
+          		return $args;
+          	}
+          	$excluded = isset( $args['post__not_in'] ) && is_array( $args['post__not_in'] ) ? $args['post__not_in'] : array();
+          	foreach ( array( 'cyber-monday-2026', 'black-friday-2026', 'vista-previa-black-friday-2026' ) as $slug ) {
+          		$page = get_page_by_path( $slug, OBJECT, 'page' );
+          		if ( $page instanceof WP_Post ) {
+          			$excluded[] = (int) $page->ID;
+          		}
+          	}
+          	$args['post__not_in'] = array_unique( $excluded );
+          	return $args;
+          }, 10, 2 );
+          
+          
+          /**
+           * Inserta la cortinilla al final de las páginas públicas (una sola instancia).
+           * Se mantiene separada de los contenidos SEO y no duplica la landing.
+           */
+          add_action( 'wp_footer', static function (): void {
+          	if ( ! emdo_bf2026_global_curtain_eligible() ) {
+          		return;
+          	}
+          	// Es la misma paleta que aparece en la landing, pero el resto de la web
+          	// nunca depende de la plantilla de Cyber Monday para renderizarse.
+          	$paleta = get_page_by_path( 'paleta-de-bellota-100-iberico', OBJECT, 'product' );
+          	$photo = '';
+          	if ( $paleta instanceof WP_Post && has_post_thumbnail( $paleta->ID ) ) {
+          		$photo = get_the_post_thumbnail(
+          			$paleta->ID,
+          			'large',
+          			array(
+          				'class'    => 'bf26-photo',
+          				'alt'      => 'Paleta ibérica de Hidalgo de la Jara',
+          				'loading'  => 'lazy',
+          				'decoding' => 'async',
+          			)
+          		);
+          	}
+          	?>
+          	<div class="bf26-overlay" id="bf26-overlay" role="dialog" aria-modal="true" aria-labelledby="bf26-overlay-title" aria-describedby="bf26-overlay-desc" hidden>
+          		<div class="bf26-overlay__backdrop" aria-hidden="true"></div>
+          		<div class="bf26-overlay__panel" tabindex="-1">
+          			<button class="bf26-overlay__close" type="button" data-bf26-close aria-label="Cerrar promoción de Cyber Monday">✕ <span>CERRAR</span></button>
+          			<div class="bf26-overlay__layout">
+          				<div class="bf26-overlay__copy">
+          					<h2 id="bf26-overlay-title">CYBER<br><em>MONDAY</em></h2>
+          					<p id="bf26-overlay-desc">Una semana más para disfrutar de nuestros productores. <strong>Hasta un 12 % de descuento</strong> y un miniqueso de regalo en pedidos de Hidalgo de la Jara superiores a 150 €, hasta agotar existencias.</p>
+          					<div class="bf26-overlay__buttons">
+          						<a class="bf26-overlay__cta" href="<?php echo esc_url( home_url( '/cyber-monday-2026/' ) ); ?>">Descubrir las ofertas <span aria-hidden="true">↗</span></a>
+          						<button type="button" class="bf26-overlay__skip" data-bf26-close>Ahora no, seguir comprando</button>
+          					</div>
+          				</div>
+          				<div class="bf26-overlay__art" aria-hidden="true">
+          					<div class="bf26-overlay__circle"></div>
+          					<div class="bf26-overlay__photo">
+          						<?php
+          						if ( $photo ) {
+          							echo wp_kses_post( $photo );
+          						} else {
+          							echo '<div class="bf26-image-fallback">CYBER<br><strong>MONDAY</strong></div>';
+          						}
+          						?>
+          					</div>
+          					<div class="bf26-overlay__discount bf26-campaign-stamp"><small>EDICIÓN 2026</small><strong>CYBER<em>MONDAY</em></strong><span>OFERTAS <b aria-hidden="true">✳</b> REGALOS</span></div>
+          					<div class="bf26-overlay__asterisk">✳</div>
+          				</div>
+          			</div>
+          		</div>
+          	</div>
+          	<?php
+          }, 99 );
+          
+          
+          /**
+           * Distintivo únicamente para piezas enteras publicadas por Hidalgo de la Jara.
+           * Excluye sobres, packs, surtidos, loncheados y todos los demás productores.
+           */
+          function emdo_bf2026_is_hidalgo_piece( int $product_id ): bool {
+          	$post = get_post( $product_id );
+          	if ( ! $post instanceof WP_Post || 'product' !== $post->post_type || 'publish' !== $post->post_status ) {
+          		return false;
+          	}
+          	$vendor = get_userdata( (int) $post->post_author );
+          	if ( ! $vendor || false === stripos( (string) $vendor->display_name, 'Hidalgo de la Jara' ) ) {
+          		return false;
+          	}
+          	return ! preg_match( '/(?:en-sobres|sobres|lonchead|pack|surtido|cata)/i', (string) $post->post_name );
+          }
+          
+          function emdo_bf2026_piece_badge(): void {
+          	global $product;
+          	if ( ! $product instanceof WC_Product || ! emdo_bf2026_is_hidalgo_piece( (int) $product->get_id() ) ) {
+          		return;
+          	}
+          	$english = ( function_exists( 'mdo_sst_is_english' ) && mdo_sst_is_english() )
+          		|| ( function_exists( 'mdo_en_is_request' ) && mdo_en_is_request() );
+          	$label = $english ? 'CYBER MONDAY OFFER' : 'PROMOCIÓN CYBER MONDAY';
+          	printf( '<span class="emdo-bf26-piece-badge" aria-label="%1$s">%1$s</span>', esc_html( $label ) );
+          }
+          add_action( 'woocommerce_before_shop_loop_item_title', 'emdo_bf2026_piece_badge', 7 );
+          add_action( 'woocommerce_product_thumbnails', 'emdo_bf2026_piece_badge', 7 );
+          
+          add_action( 'wp_head', static function (): void {
+          	if ( is_admin() ) { return; }
+          	?>
+          	<style id="emdo-bf26-hidalgo-piece-badge-css">
+          	.woocommerce ul.products li.product,
+          	.woocommerce-page ul.products li.product,
+          	.woocommerce div.product div.images .woocommerce-product-gallery{position:relative}
+          	.woocommerce .emdo-bf26-piece-badge{
+          		position:absolute;top:12px;right:12px;z-index:9;display:inline-flex;
+          		max-width:calc(100% - 24px);box-sizing:border-box;padding:7px 10px;
+          		border:1px solid #eed39d;border-radius:5px;background:#173f2f;color:#fff;
+          		box-shadow:0 4px 14px rgba(10,35,25,.22);font-size:10px;font-weight:850;
+          		line-height:1.3;letter-spacing:.075em;text-align:center;pointer-events:none;
+          	}
+          	/* El acceso rápido al carrito ocupa la esquina superior derecha (58 x 53px).
+          	   Colocar la promoción por debajo evita taparlo tanto en móvil como en escritorio.
+          	   :has reacciona también cuando el botón se añade con JavaScript al catálogo. */
+          	.woocommerce ul.products li.product:has(> a.emo-card-quick-add) .emdo-bf26-piece-badge{
+          		top:64px;right:12px;
+          	}
+          	@media(max-width:600px){
+          		.woocommerce .emdo-bf26-piece-badge{top:8px;right:8px;padding:6px 7px;font-size:9px;letter-spacing:.03em}
+          		.woocommerce ul.products li.product:has(> a.emo-card-quick-add) .emdo-bf26-piece-badge{
+          			top:63px;right:8px;
+          		}
+          	}
+          	</style>
+          	<?php
+          }, 92 );
+          CM_EOF
+          cat > /tmp/cm-payload/home.php <<'CM_EOF'
+          <?php
+          /**
+           * Plugin Name: EMDO — Franja Cyber Monday 2026 en la portada
+           * Description: Banner especial entre el hero y la cosecha, enlazado a la campaña.
+           * Version: 1.0.0
+           */
+          if ( ! defined( 'ABSPATH' ) ) { exit; }
+          
+          /** Mantener el mismo ámbito que los banners actuales de cosecha y Navidad. */
+          function emdo_bf26_home_banner_allowed(): bool {
+          	if ( is_admin() || is_feed() || wp_doing_ajax() || ! is_front_page() ) {
+          		return false;
+          	}
+          	$path = (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH );
+          	return ! preg_match( '~^/en(?:/|$)~i', $path );
+          }
+          
+          function emdo_bf26_home_banner_html(): string {
+          	$href = esc_url( home_url( '/cyber-monday-2026/' ) );
+          	return '<aside class="emdo-bf26-home-feature" data-emdo-bf26-home-feature="2026" aria-label="Cyber Monday 2026: descuentos y regalos">'
+          		. '<div class="emdo-bf26-home-feature__inner">'
+          		. '<div class="emdo-bf26-home-feature__copy">'
+          		. '<span class="emdo-bf26-home-feature__eyebrow"><span class="emdo-bf26-home-feature__spark" aria-hidden="true">✳</span> CYBER MONDAY 2026 <span class="emdo-bf26-home-feature__spark" aria-hidden="true">✳</span></span>'
+          		. '<strong class="emdo-bf26-home-feature__title">Una semana más, <em>directamente del origen.</em></strong>'
+          		. '<span class="emdo-bf26-home-feature__lead">Nuevas ofertas de nuestros productores con <strong>hasta un 12 % de descuento</strong>. Descubre los cupones de la semana Cyber Monday.</span>'
+          		. '<span class="emdo-bf26-home-feature__note"><strong style="color:#fff0cf;font-size:16px">Nuevos descuentos y una selección de sabores de origen.</strong></span>'
+          		. '</div>'
+          		. '<div class="emdo-bf26-home-feature__action">'
+          		. '<div class="emdo-bf26-home-feature__seal" aria-hidden="true"><small>CYBER MONDAY</small><strong>2026</strong><small>OFERTAS</small></div>'
+          		. '<a class="emdo-bf26-home-feature__cta" href="' . $href . '"><span class="emdo-bf26-home-feature__cta-label">Ver todas las promociones</span> <span class="emdo-bf26-home-feature__arrow" aria-hidden="true">↗</span></a>'
+          		. '</div>'
+          		. '</div></aside>';
+          }
+          
+          /**
+           * La cosecha se inserta en the_content a prioridad 90.
+           * Insertar a 91 inmediatamente ANTES de su bloque; la Navidad queda debajo.
+           * No añadir nada si la referencia no está, para no romper otras plantillas.
+           */
+          add_filter( 'the_content', static function ( $content ) {
+          	if ( ! emdo_bf26_home_banner_allowed()
+          		|| ! in_the_loop() || ! is_main_query()
+          		|| ! is_string( $content ) || '' === $content
+          		|| false !== strpos( $content, 'data-emdo-bf26-home-feature="2026"' ) ) {
+          		return $content;
+          	}
+          	if ( ! preg_match(
+          		'~<aside\b[^>]*\bdata-emdo-aove-harvest=(["\'])2026-27\1[^>]*>~i',
+          		$content, $found, PREG_OFFSET_CAPTURE
+          	) ) {
+          		return $content;
+          	}
+          	$pos = (int) $found[0][1];
+          	return substr( $content, 0, $pos ) . emdo_bf26_home_banner_html() . substr( $content, $pos );
+          }, 91 );
+          
+          /* CSS scope entirely isolated to the front-page banner. */
+          add_action( 'wp_head', static function (): void {
+          	if ( ! emdo_bf26_home_banner_allowed() ) { return; }
+          	?>
+          <style id="emdo-bf26-home-feature-style">
+          .emdo-bf26-home-feature,.emdo-bf26-home-feature *,.emdo-bf26-home-feature *::before,.emdo-bf26-home-feature *::after{box-sizing:border-box}
+          .emdo-bf26-home-feature{
+            display:block;clear:both;position:relative;isolation:isolate;overflow:hidden;
+            width:100%;max-width:none;margin:0;padding:0;border:0;
+            background:radial-gradient(ellipse at 82% 28%,#29495b 0%,#20384c 44%,#12273c 100%);
+            color:#fff9ee;border-top:1px solid #b99662;border-bottom:3px solid #c9a66c
+          }
+          .emdo-bf26-home-feature::before{
+            content:"";position:absolute;pointer-events:none;right:-115px;top:-165px;
+            width:500px;height:500px;border-radius:50%;border:1px solid #e6cd985e;
+            box-shadow:0 0 0 60px #e3c9920a,0 0 0 125px #e4d1a208
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__inner{
+            position:relative;z-index:1;width:calc(100% - 48px);max-width:1200px;
+            margin:0 auto;padding:40px 0;display:grid;
+            grid-template-columns:minmax(0,1fr) minmax(210px,300px);gap:40px;align-items:center
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__copy{display:flex;flex-direction:column;gap:10px;min-width:0;max-width:100%;overflow:visible}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__eyebrow{color:#e0c58f;font-size:11px;line-height:1.5;font-weight:850;letter-spacing:.16em}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__spark{color:#d9b477;margin:0 5px}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__title{
+            display:block;max-width:100%;min-width:0;padding-block:3px;white-space:normal;overflow-wrap:break-word;color:#fffaf2;font:normal 500 clamp(29px,3vw,44px)/1.27 Georgia,serif;letter-spacing:-.032em
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__title em{color:#eed09a;font-style:italic}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__lead{
+            display:block;max-width:720px;color:#edf0e8;font-size:clamp(14px,1.33vw,16px);line-height:1.68
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__lead strong{color:#fff8dd}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__note{color:#d8dfd0;font-size:13px;line-height:1.5}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__action{
+            display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__seal{
+            display:flex;align-items:center;justify-content:center;flex-direction:column;gap:3px;
+            width:138px;height:138px;flex:none;border-radius:50%;border:1px solid #b18c57;
+            outline:4px solid #e4c999;background:radial-gradient(circle at 30% 22%,#e8f6f3,#c2dbdf 65%,#82b6c3);
+            color:#163b2a;transform:rotate(8deg);box-shadow:0 13px 34px #071c1540
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__seal small{display:block;max-width:calc(100% - 20px);white-space:nowrap;text-align:center;font-size:10px;line-height:1.35;letter-spacing:.1em;font-weight:850}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__seal strong{font:normal 700 41px/.95 Georgia,serif;letter-spacing:-.06em}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__seal strong span{font-size:.58em;letter-spacing:-.02em}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__cta,
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__cta:visited{
+            display:inline-flex;align-items:center;justify-content:center;gap:18px;
+            min-height:49px;width:max-content;max-width:100%;padding:13px 23px;
+            background:#e1f3ed;color:#183929!important;border:1px solid #f7e5bd;border-radius:4px;
+            font-size:14px;line-height:1.3;font-weight:850;text-decoration:none!important;text-align:center;
+            box-shadow:0 8px 23px #00180d3d;transition:background-color .2s,transform .2s
+          }
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__cta-label{display:block;min-width:0;max-width:100%;white-space:normal;overflow-wrap:break-word;line-height:1.45}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__arrow{display:inline-flex;align-items:center;justify-content:center;flex:none;line-height:1}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__seal>*{flex:none;min-width:0}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__cta:hover{background:#fff0cf!important;transform:translateY(-2px)}
+          .emdo-bf26-home-feature .emdo-bf26-home-feature__cta:focus-visible{outline:3px solid #f0d29c;outline-offset:4px}
+          @media(max-width:760px){
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__inner{
+            width:calc(100% - 34px);padding:28px 0;grid-template-columns:1fr;gap:20px
+           }
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__title{font-size:clamp(28px,7vw,37px)}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__action{
+            align-items:center;flex-direction:row;justify-content:space-between;gap:17px
+           }
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal{width:89px;height:89px;outline-width:3px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal strong{font-size:27px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal small{font-size:7px;letter-spacing:.06em;max-width:calc(100% - 12px)}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__cta{min-height:43px;padding:10px 14px;font-size:13px;min-width:0}
+          }
+          @media(max-width:540px){
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__inner{gap:16px;padding:26px 0 28px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__copy{gap:9px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__title{font-size:clamp(27px,7.8vw,34px);line-height:1.3}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__lead{font-size:14px;line-height:1.65}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__action{flex-direction:column;align-items:stretch;justify-content:center;gap:13px;min-width:0}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal{align-self:center;width:95px;height:95px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal small{font-size:7.3px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal strong{font-size:28px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__cta{width:100%;max-width:100%;align-self:stretch;min-height:48px;padding:11px 17px;gap:9px;white-space:normal;font-size:14px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__cta-label{flex:0 1 auto}
+          }
+          @media(max-width:370px){
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__action{gap:12px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal{width:90px;height:90px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__seal strong{font-size:27px}
+           .emdo-bf26-home-feature .emdo-bf26-home-feature__cta{gap:8px;font-size:13px;padding:10px 12px}
+          }
+          @media(prefers-reduced-motion:reduce){.emdo-bf26-home-feature *{transition:none!important}}
+          </style>
+          	<?php
+          }, 27 );
+          CM_EOF
+          cat > /tmp/cm-payload/landing.php <<'CM_EOF'
+          <?php
+          /**
+           * Página promocional de Cyber Monday 2026: condiciones por vendedor.
+           * Esta plantilla presenta las ofertas, sin crear descuentos ni regalos en WooCommerce.
+           *
+           * @package ElMercadoDeOrigen
+           */
+          if ( ! defined( 'ABSPATH' ) ) { exit; }
+          
+          /**
+           * Usa exclusivamente fotografías de artículos publicados en el catálogo.
+           * Si una ficha cambia o no hay fotografía, se utiliza una composición gráfica.
+           */
+          if ( ! function_exists( 'emdo_bf2026_photo' ) ) {
+          	function emdo_bf2026_photo( string $slug, string $alt, string $size = 'large', string $loading = 'lazy' ): string {
+          		if ( ! function_exists( 'wc_get_product' ) ) { return ''; }
+          		$post = get_page_by_path( $slug, OBJECT, 'product' );
+          		if ( ! $post instanceof WP_Post || 'publish' !== $post->post_status ) { return ''; }
+          		$product = wc_get_product( $post->ID );
+          		if ( ! $product instanceof WC_Product || ! $product->get_image_id() ) { return ''; }
+          		return (string) wp_get_attachment_image(
+          			$product->get_image_id(),
+          			$size,
+          			false,
+          			array(
+          				'alt'      => $alt,
+          				'class'    => 'bf26-photo',
+          				'loading'  => $loading,
+          				'decoding' => 'async',
+          			)
+          		);
+          	}
+          }
+          
+          
+          $today = (new DateTimeImmutable('now', new DateTimeZone('Europe/Madrid')))->format('Y-m-d');
+          $offers = array(
+           array('Hidalgo de la Jara',12,'BFEMDO','hidalgo-de-la-jara','jamon-de-bellota-100-iberico','Ibéricos de Los Pedroches','Miniqueso Pajarete de regalo en pedidos de productos de Hidalgo de la Jara superiores a 150 €, hasta agotar existencias.'),
+           array('Montjam',10,'BFMONTJAM','montjam','jamon-de-bellota-100-iberico-montjam','Jamones, paletas y embutidos ibéricos',''),
+           array('Tolecarnes',10,'BFTOLECARNES','tolecarnes','','Carnes para disfrutar en casa','Solo lunes 30 de noviembre: envío gratuito a toda la Comunidad de Madrid y Toledo. El coste se confirma en el carrito.'),
+           array('Selectos de Castilla',5,'BFSELECTOS','selectos-de-castilla','','Foie gras, magret y especialidades de pato',''),
+           array('Chocolates Artesanos Isabel',5,'BFISABEL','chocolates-artesanos-isabel','crema-bioft-de-chocolate-negro-con-45-de-avellanas-y-cafe-arabica-200-g','Chocolate artesano',''),
+           array('La Huerta de Ana Mary',5,'BFANAMARY','la-huerta-de-ana-mary','10-kg-de-hortalizas-frescas','Hortalizas frescas de temporada',''),
+           array('Ikore Kofi',5,'BFIKORE','ikore-kofi','cafe-ikore-kofi-el-indio','Café de especialidad',''),
+           array('Quesos Pajarete',5,'BFPAJARETE','quesos-pajarete','gran-reserva-mezcla','Quesos artesanos',''),
+          );
+          get_header();
+          ?>
+          <style>
+          .cm26{--ink:#18384a;--teal:#367c82;color:var(--ink);background:#f5f8f7}.cm26 *{box-sizing:border-box}.cm26 a{text-decoration:none}
+          .cm26-hero{background:linear-gradient(125deg,#17364a,#32666f);color:#fff;padding:clamp(44px,7vw,100px) 24px;text-align:center}
+          .cm26-hero h1{font-size:clamp(42px,8vw,100px);line-height:.98;letter-spacing:-.045em;color:#fff;margin:18px 0;font-weight:800}.cm26-hero h1 em{font-family:Georgia,serif;font-weight:400;color:#c2e7dc}.cm26-hero p{font-size:clamp(16px,2vw,21px);max-width:680px;margin:20px auto 28px;color:#f5fbf8}
+          .cm26-kicker{font-size:12px;font-weight:800;letter-spacing:.16em}.cm26-btn{display:inline-block;background:#234b60;color:#fff!important;border-radius:6px;padding:13px 20px;font-weight:700}.cm26-hero .cm26-btn{background:#d7efe6;color:#17364a!important}
+          .cm26-wrap{max-width:1240px;margin:auto;padding:45px 22px}.cm26-wrap h2{font-family:Georgia,serif;font-size:clamp(28px,4vw,46px);color:var(--ink);margin:0 0 8px}.cm26-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:25px}
+          .cm26-card{background:#fff;border:1px solid #d7e4e4;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 4px 14px #18384a0c}.cm26-card:first-child{border:2px solid #367c82}
+          .cm26-picture{height:clamp(150px,22vw,260px);background:#e1edeb;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#234b60;font-family:Georgia,serif;font-size:28px;text-align:center}.cm26-picture img{width:100%;height:100%;object-fit:contain}.cm26-picture img.cm26-ambient{object-fit:cover}
+          .cm26-body{padding:24px;flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:12px}.cm26-body h3{margin:0;color:var(--ink);font-size:25px;line-height:1.2}.cm26-body p{margin:0;line-height:1.6}.cm26-percent{font-size:clamp(45px,7vw,68px);font-weight:850;color:var(--teal);line-height:1}.cm26-coupon{border:1px dashed #367c82;background:#eef8f4;color:#18384a;border-radius:5px;padding:10px 14px;font-size:16px;font-weight:800;cursor:pointer;max-width:100%}.cm26-note{background:#edf6f0;border-left:3px solid #367c82;padding:12px;width:100%;font-size:14px}.cm26-body .cm26-btn{margin-top:auto}.cm26-foot{font-size:14px;line-height:1.65;margin-top:25px}.cm26-club{padding:25px;background:#e2efea;border-radius:10px;margin-top:30px}
+          @media(max-width:660px){.cm26-grid{grid-template-columns:1fr;gap:15px}.cm26-wrap{padding:30px 15px}.cm26-body{padding:19px}.cm26-picture{height:200px}}
+          </style>
+          <main class="cm26" id="contenido"><section class="cm26-hero"><span class="cm26-kicker">EL MERCADO DE ORIGEN · SEMANA CYBER MONDAY</span><h1>Cyber <em>Monday</em></h1><p>Una semana más para disfrutar de lo bueno. Nuevos descuentos de nuestros productores, hasta un 12 %, y sabores que merecen la pena.</p><a class="cm26-btn" href="#ofertas">Descubrir las ofertas</a></section>
+          <section class="cm26-wrap" id="ofertas"><h2>Del productor a tu mesa</h2><p>Copia el cupón de tu productor favorito y aplícalo al finalizar tu pedido.</p><div class="cm26-grid">
+          <?php foreach ($offers as $offer): list($name,$discount,$coupon,$store,$slug,$desc,$note)=$offer; if ($store==='tolecarnes' && $today!=='2026-11-30') continue; ?>
+          <article class="cm26-card"><div class="cm26-picture"><?php
+          $photo=$slug ? emdo_bf2026_photo($slug,$name) : '';
+          if ($photo) echo wp_kses_post($photo);
+          elseif (in_array($store,array('tolecarnes','selectos-de-castilla'),true)) {
+           $image=$store==='tolecarnes'?'tolecarnes-grill.jpg':'selectos-foie.jpg';
+           echo '<img class="cm26-ambient" loading="lazy" alt="'.esc_attr('Imagen ilustrativa de '.$name).'" src="'.esc_url(content_url('/mu-plugins/emdo-cyber-monday-2026/'.$image)).'">';
+          } else echo esc_html($name);
+          ?></div><div class="cm26-body"><span class="cm26-percent">−<?php echo (int)$discount; ?>%</span><h3><?php echo esc_html($name); ?></h3><p><?php echo esc_html($desc); ?></p><button class="cm26-coupon" type="button" data-bf26-copy="<?php echo esc_attr($coupon); ?>" aria-label="<?php echo esc_attr('Copiar cupón '.$coupon); ?>"><?php echo esc_html($coupon); ?> ⧉</button><?php if($note): ?><p class="cm26-note"><?php echo esc_html($note); ?></p><?php endif; ?><a class="cm26-btn" href="<?php echo esc_url(home_url('/tienda/'.$store.'/')); ?>">Ver productos ↗</a></div></article>
+          <?php endforeach; ?>
+          </div><p class="cm26-foot">Los cupones se aplican a los productos del productor correspondiente. Las imágenes de ambientación de Tolecarnes y Selectos de Castilla son ilustrativas.</p><div class="cm26-club"><h2>Club EMDO</h2><p>Compra con tu cuenta y acumula el cashback habitual del 1 % en tu monedero.</p></div></section></main>
+          <?php get_footer(); ?>
+          CM_EOF
+          cat > /tmp/cm-payload/curtain.css <<'CM_EOF'
+          /* EMDO Black Friday 2026 — lightweight standalone curtain.
+             Loaded only outside the campaign landing; no global shop layout overrides. */
+          .bf26-overlay[hidden]{display:none!important}
+          .bf26-overlay,.bf26-overlay *,.bf26-overlay *::before,.bf26-overlay *::after{box-sizing:border-box}
+          .bf26-overlay{position:fixed;inset:0;z-index:2147480000;display:flex;align-items:center;justify-content:center;padding:20px;color:#fdf7e8;font-family:inherit;-webkit-font-smoothing:antialiased}
+          .bf26-overlay__backdrop{position:absolute;inset:0;background:#08190feb;backdrop-filter:blur(8px)}
+          .bf26-overlay__panel{position:relative;width:min(1120px,100%);max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain;background:radial-gradient(circle at 80% 35%,#285341 0,#173b2c 36%,#0b251b 86%);border:1px solid #9bb49a49;box-shadow:0 40px 110px #0009;isolation:isolate}
+          .bf26-overlay__panel::before{content:"";position:absolute;inset:16px;border:1px solid #dcc3923c;pointer-events:none;z-index:-1}
+          .bf26-overlay__panel::after{content:"BLACK";position:absolute;bottom:-95px;right:5%;font-size:230px;letter-spacing:-.09em;font-weight:900;line-height:1;color:#ffffff08;pointer-events:none;z-index:-1}
+          .bf26-overlay button{font:inherit;cursor:pointer}
+          .bf26-overlay button:focus-visible,.bf26-overlay a:focus-visible{outline:3px solid #d3ad61!important;outline-offset:4px!important}
+          .bf26-overlay__close{position:absolute;z-index:5;right:25px;top:24px;background:#ffffff13!important;border:1px solid #ffffff5c!important;color:#fff!important;padding:10px 13px!important;border-radius:30px!important;font-size:12px!important;display:flex;align-items:center;gap:10px}
+          .bf26-overlay__close span{font-size:10px;letter-spacing:.08em;font-weight:800}
+          .bf26-overlay__layout{display:grid;grid-template-columns:1.09fr .91fr;min-height:530px;align-items:center;padding:45px 55px;gap:20px}
+          .bf26-overlay__copy{position:relative;z-index:4}
+          .bf26-overlay__copy h2{font-weight:850;font-size:clamp(74px,7.8vw,117px);line-height:.85;letter-spacing:-.085em;margin:0 0 23px;color:#f8f1de}
+          .bf26-overlay__copy h2 em{font-style:normal;color:#d8b878}
+          .bf26-overlay__copy>p{font-size:17px;line-height:1.65;max-width:475px;color:#e2e9db;margin:0 0 28px}
+          .bf26-overlay__copy>p strong{color:#f3d6a2}
+          .bf26-overlay__buttons{display:flex;flex-wrap:wrap;align-items:center;gap:17px}
+          .bf26-overlay__cta{background:#e6ca92!important;color:#123527!important;border:0!important;min-height:56px;padding:16px 20px!important;font-size:14px!important;font-weight:850!important;border-radius:3px!important;display:inline-flex;gap:20px;align-items:center;text-decoration:none!important}
+          .bf26-overlay__cta:hover{background:#f6ddb0!important;color:#123527!important}
+          .bf26-overlay__skip{background:transparent!important;border:0!important;color:#e2e6d9!important;font-size:12px!important;text-decoration:underline!important;text-underline-offset:4px;padding:12px 0!important}
+          .bf26-overlay__art{height:450px;position:relative;isolation:isolate}
+          .bf26-overlay__circle{position:absolute;width:365px;height:365px;border-radius:50%;border:1px solid #e0c99070;left:44%;top:45%;transform:translate(-50%,-50%);box-shadow:0 0 0 32px #f1dfb20b,0 0 0 70px #f1dfb208}
+          .bf26-overlay__photo{position:absolute;inset:20px 45px 35px 5px;transform:rotate(-10deg);background:linear-gradient(140deg,#fff9e9,#ded5b8);border:9px solid #f5e8ce;border-radius:6px;box-shadow:15px 30px 40px #0006;overflow:hidden;display:flex;align-items:center;justify-content:center}
+          .bf26-overlay__photo .bf26-photo{width:100%;height:100%;object-fit:contain}
+          .bf26-image-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#355641;font-size:22px;font-weight:600;letter-spacing:.16em;text-align:center}
+          .bf26-image-fallback strong{font:italic 400 26px Georgia,serif;letter-spacing:0}
+          .bf26-overlay__asterisk{position:absolute;left:-2%;top:0;color:#e2c58b;font-size:74px;line-height:1}
+          .bf26-overlay__discount.bf26-campaign-stamp{position:absolute;z-index:2;right:1%;bottom:1%;box-sizing:border-box;width:174px;height:174px;padding:22px 16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;border-radius:50%;border:1px solid #b58f58;outline:5px solid #dcbc84;background:radial-gradient(circle at 32% 22%,#f8e7c1 0%,#e7c993 53%,#c5a16c 100%);box-shadow:0 18px 42px #051b1157,inset 0 0 0 1px #fff9e58c;color:#153929;text-align:center;transform:rotate(-7deg);isolation:isolate}
+          .bf26-campaign-stamp::before{content:"";position:absolute;inset:10px;border:1px solid #8c764260;border-radius:50%;pointer-events:none;z-index:0}
+          .bf26-campaign-stamp small{position:relative;z-index:1;display:block;margin:0;color:#3d523b;font-family:inherit;font-size:9px;font-weight:900;letter-spacing:.16em;line-height:1.25;white-space:nowrap}
+          .bf26-overlay__discount.bf26-campaign-stamp strong{position:relative;z-index:1;display:block;margin:0;padding:0;color:#153b2c;font:700 30px/.91 Georgia,serif;letter-spacing:-.045em;white-space:normal;text-align:center;text-shadow:0 1px 0 #fff8e075}
+          .bf26-campaign-stamp strong em{display:block;margin-top:1px;color:#214932;font:italic 400 1.1em/.95 Georgia,serif;letter-spacing:-.052em}
+          .bf26-overlay__discount.bf26-campaign-stamp>span{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:5px;margin:0;color:#324e39;font-size:8px;line-height:1.35;font-weight:850;letter-spacing:.085em;white-space:nowrap}
+          .bf26-campaign-stamp>span b{display:inline-block;flex:none;color:#996c31;font-size:11px;font-weight:700;line-height:1;letter-spacing:0}
+          body.bf26-modal-open{overflow:hidden!important}
+          @media(max-width:1050px){
+           .bf26-overlay__layout{padding-inline:38px}.bf26-overlay__copy h2{font-size:clamp(68px,8.7vw,100px)}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:151px;height:151px;gap:5px;padding:17px 11px}
+           .bf26-campaign-stamp small{font-size:8px}.bf26-overlay__discount.bf26-campaign-stamp strong{font-size:25px}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:7px;gap:4px}
+          }
+          @media(max-width:780px){
+           .bf26-overlay{padding:10px}.bf26-overlay__panel{max-height:calc(100dvh - 20px)}
+           .bf26-overlay__layout{grid-template-columns:1fr;gap:5px;padding:62px 24px 25px}
+           .bf26-overlay__copy h2{font-size:clamp(66px,13.5vw,105px)}.bf26-overlay__copy>p{font-size:15px}
+           .bf26-overlay__art{height:245px;width:min(340px,100%);margin:auto}
+           .bf26-overlay__photo{inset:4px 60px 0 12px;border-width:5px}.bf26-overlay__circle{width:235px;height:235px}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:120px;height:120px;right:6%;bottom:0;gap:4px;padding:12px 8px}
+           .bf26-campaign-stamp::before{inset:7px}.bf26-campaign-stamp small{font-size:7px;letter-spacing:.12em}
+           .bf26-overlay__discount.bf26-campaign-stamp strong{font-size:21px}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:6.5px;letter-spacing:.04em;gap:3px}
+           .bf26-campaign-stamp>span b{font-size:9px}
+           .bf26-overlay__asterisk{font-size:44px}.bf26-overlay__panel::after{font-size:130px;bottom:-55px}
+          }
+          @media(max-width:420px){
+           .bf26-overlay__layout{padding-top:62px}.bf26-overlay__copy h2{font-size:clamp(62px,14vw,79px)}
+           .bf26-overlay__copy>p{margin-bottom:17px}
+           .bf26-overlay__art{height:195px}.bf26-overlay__photo{inset:0 66px 0 16px}.bf26-overlay__circle{width:185px;height:185px}
+           .bf26-overlay__buttons{gap:5px}.bf26-overlay__cta{min-height:50px;padding:12px 15px!important;font-size:13px!important}.bf26-overlay__skip{font-size:11px!important}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:113px;height:113px;right:9px;bottom:0;gap:3px;padding:10px 6px;outline-width:4px}
+           .bf26-campaign-stamp::before{inset:6px}.bf26-campaign-stamp small{font-size:6.5px;letter-spacing:.085em}
+           .bf26-overlay__discount.bf26-campaign-stamp strong{font-size:18px;letter-spacing:-.035em}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:6px;gap:2px;letter-spacing:0}
+           .bf26-campaign-stamp>span b{font-size:8px}
+          }
+          @media(prefers-reduced-motion:reduce){.bf26-overlay *{scroll-behavior:auto!important}}
+          
+          .bf26-overlay__panel{background:#f5f8f7!important}.bf26-overlay__art{background:#dcebea!important}.bf26-overlay__copy h2{color:#18384a!important}.bf26-overlay__copy h2 em{color:#367c82!important}.bf26-overlay__cta{background:#234b60!important;color:#fff!important}.bf26-overlay__discount{background:#d1e7e4!important;color:#18384a!important}
+          CM_EOF
+          cat > /tmp/cm-payload/preview.css <<'CM_EOF'
+          /* EMDO Black Friday 2026 — lightweight standalone curtain.
+             Loaded only outside the campaign landing; no global shop layout overrides. */
+          .bf26-overlay[hidden]{display:none!important}
+          .bf26-overlay,.bf26-overlay *,.bf26-overlay *::before,.bf26-overlay *::after{box-sizing:border-box}
+          .bf26-overlay{position:fixed;inset:0;z-index:2147480000;display:flex;align-items:center;justify-content:center;padding:20px;color:#fdf7e8;font-family:inherit;-webkit-font-smoothing:antialiased}
+          .bf26-overlay__backdrop{position:absolute;inset:0;background:#08190feb;backdrop-filter:blur(8px)}
+          .bf26-overlay__panel{position:relative;width:min(1120px,100%);max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain;background:radial-gradient(circle at 80% 35%,#285341 0,#173b2c 36%,#0b251b 86%);border:1px solid #9bb49a49;box-shadow:0 40px 110px #0009;isolation:isolate}
+          .bf26-overlay__panel::before{content:"";position:absolute;inset:16px;border:1px solid #dcc3923c;pointer-events:none;z-index:-1}
+          .bf26-overlay__panel::after{content:"BLACK";position:absolute;bottom:-95px;right:5%;font-size:230px;letter-spacing:-.09em;font-weight:900;line-height:1;color:#ffffff08;pointer-events:none;z-index:-1}
+          .bf26-overlay button{font:inherit;cursor:pointer}
+          .bf26-overlay button:focus-visible,.bf26-overlay a:focus-visible{outline:3px solid #d3ad61!important;outline-offset:4px!important}
+          .bf26-overlay__close{position:absolute;z-index:5;right:25px;top:24px;background:#ffffff13!important;border:1px solid #ffffff5c!important;color:#fff!important;padding:10px 13px!important;border-radius:30px!important;font-size:12px!important;display:flex;align-items:center;gap:10px}
+          .bf26-overlay__close span{font-size:10px;letter-spacing:.08em;font-weight:800}
+          .bf26-overlay__layout{display:grid;grid-template-columns:1.09fr .91fr;min-height:530px;align-items:center;padding:45px 55px;gap:20px}
+          .bf26-overlay__copy{position:relative;z-index:4}
+          .bf26-overlay__copy h2{font-weight:850;font-size:clamp(74px,7.8vw,117px);line-height:.85;letter-spacing:-.085em;margin:0 0 23px;color:#f8f1de}
+          .bf26-overlay__copy h2 em{font-style:normal;color:#d8b878}
+          .bf26-overlay__copy>p{font-size:17px;line-height:1.65;max-width:475px;color:#e2e9db;margin:0 0 28px}
+          .bf26-overlay__copy>p strong{color:#f3d6a2}
+          .bf26-overlay__buttons{display:flex;flex-wrap:wrap;align-items:center;gap:17px}
+          .bf26-overlay__cta{background:#e6ca92!important;color:#123527!important;border:0!important;min-height:56px;padding:16px 20px!important;font-size:14px!important;font-weight:850!important;border-radius:3px!important;display:inline-flex;gap:20px;align-items:center;text-decoration:none!important}
+          .bf26-overlay__cta:hover{background:#f6ddb0!important;color:#123527!important}
+          .bf26-overlay__skip{background:transparent!important;border:0!important;color:#e2e6d9!important;font-size:12px!important;text-decoration:underline!important;text-underline-offset:4px;padding:12px 0!important}
+          .bf26-overlay__art{height:450px;position:relative;isolation:isolate}
+          .bf26-overlay__circle{position:absolute;width:365px;height:365px;border-radius:50%;border:1px solid #e0c99070;left:44%;top:45%;transform:translate(-50%,-50%);box-shadow:0 0 0 32px #f1dfb20b,0 0 0 70px #f1dfb208}
+          .bf26-overlay__photo{position:absolute;inset:20px 45px 35px 5px;transform:rotate(-10deg);background:linear-gradient(140deg,#fff9e9,#ded5b8);border:9px solid #f5e8ce;border-radius:6px;box-shadow:15px 30px 40px #0006;overflow:hidden;display:flex;align-items:center;justify-content:center}
+          .bf26-overlay__photo .bf26-photo{width:100%;height:100%;object-fit:contain}
+          .bf26-image-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#355641;font-size:22px;font-weight:600;letter-spacing:.16em;text-align:center}
+          .bf26-image-fallback strong{font:italic 400 26px Georgia,serif;letter-spacing:0}
+          .bf26-overlay__asterisk{position:absolute;left:-2%;top:0;color:#e2c58b;font-size:74px;line-height:1}
+          .bf26-overlay__discount.bf26-campaign-stamp{position:absolute;z-index:2;right:1%;bottom:1%;box-sizing:border-box;width:174px;height:174px;padding:22px 16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;border-radius:50%;border:1px solid #b58f58;outline:5px solid #dcbc84;background:radial-gradient(circle at 32% 22%,#f8e7c1 0%,#e7c993 53%,#c5a16c 100%);box-shadow:0 18px 42px #051b1157,inset 0 0 0 1px #fff9e58c;color:#153929;text-align:center;transform:rotate(-7deg);isolation:isolate}
+          .bf26-campaign-stamp::before{content:"";position:absolute;inset:10px;border:1px solid #8c764260;border-radius:50%;pointer-events:none;z-index:0}
+          .bf26-campaign-stamp small{position:relative;z-index:1;display:block;margin:0;color:#3d523b;font-family:inherit;font-size:9px;font-weight:900;letter-spacing:.16em;line-height:1.25;white-space:nowrap}
+          .bf26-overlay__discount.bf26-campaign-stamp strong{position:relative;z-index:1;display:block;margin:0;padding:0;color:#153b2c;font:700 30px/.91 Georgia,serif;letter-spacing:-.045em;white-space:normal;text-align:center;text-shadow:0 1px 0 #fff8e075}
+          .bf26-campaign-stamp strong em{display:block;margin-top:1px;color:#214932;font:italic 400 1.1em/.95 Georgia,serif;letter-spacing:-.052em}
+          .bf26-overlay__discount.bf26-campaign-stamp>span{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:5px;margin:0;color:#324e39;font-size:8px;line-height:1.35;font-weight:850;letter-spacing:.085em;white-space:nowrap}
+          .bf26-campaign-stamp>span b{display:inline-block;flex:none;color:#996c31;font-size:11px;font-weight:700;line-height:1;letter-spacing:0}
+          body.bf26-modal-open{overflow:hidden!important}
+          @media(max-width:1050px){
+           .bf26-overlay__layout{padding-inline:38px}.bf26-overlay__copy h2{font-size:clamp(68px,8.7vw,100px)}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:151px;height:151px;gap:5px;padding:17px 11px}
+           .bf26-campaign-stamp small{font-size:8px}.bf26-overlay__discount.bf26-campaign-stamp strong{font-size:25px}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:7px;gap:4px}
+          }
+          @media(max-width:780px){
+           .bf26-overlay{padding:10px}.bf26-overlay__panel{max-height:calc(100dvh - 20px)}
+           .bf26-overlay__layout{grid-template-columns:1fr;gap:5px;padding:62px 24px 25px}
+           .bf26-overlay__copy h2{font-size:clamp(66px,13.5vw,105px)}.bf26-overlay__copy>p{font-size:15px}
+           .bf26-overlay__art{height:245px;width:min(340px,100%);margin:auto}
+           .bf26-overlay__photo{inset:4px 60px 0 12px;border-width:5px}.bf26-overlay__circle{width:235px;height:235px}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:120px;height:120px;right:6%;bottom:0;gap:4px;padding:12px 8px}
+           .bf26-campaign-stamp::before{inset:7px}.bf26-campaign-stamp small{font-size:7px;letter-spacing:.12em}
+           .bf26-overlay__discount.bf26-campaign-stamp strong{font-size:21px}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:6.5px;letter-spacing:.04em;gap:3px}
+           .bf26-campaign-stamp>span b{font-size:9px}
+           .bf26-overlay__asterisk{font-size:44px}.bf26-overlay__panel::after{font-size:130px;bottom:-55px}
+          }
+          @media(max-width:420px){
+           .bf26-overlay__layout{padding-top:62px}.bf26-overlay__copy h2{font-size:clamp(62px,14vw,79px)}
+           .bf26-overlay__copy>p{margin-bottom:17px}
+           .bf26-overlay__art{height:195px}.bf26-overlay__photo{inset:0 66px 0 16px}.bf26-overlay__circle{width:185px;height:185px}
+           .bf26-overlay__buttons{gap:5px}.bf26-overlay__cta{min-height:50px;padding:12px 15px!important;font-size:13px!important}.bf26-overlay__skip{font-size:11px!important}
+           .bf26-overlay__discount.bf26-campaign-stamp{width:113px;height:113px;right:9px;bottom:0;gap:3px;padding:10px 6px;outline-width:4px}
+           .bf26-campaign-stamp::before{inset:6px}.bf26-campaign-stamp small{font-size:6.5px;letter-spacing:.085em}
+           .bf26-overlay__discount.bf26-campaign-stamp strong{font-size:18px;letter-spacing:-.035em}
+           .bf26-overlay__discount.bf26-campaign-stamp>span{font-size:6px;gap:2px;letter-spacing:0}
+           .bf26-campaign-stamp>span b{font-size:8px}
+          }
+          @media(prefers-reduced-motion:reduce){.bf26-overlay *{scroll-behavior:auto!important}}
+          
+          .bf26-overlay__panel{background:#f5f8f7!important}.bf26-overlay__art{background:#dcebea!important}.bf26-overlay__copy h2{color:#18384a!important}.bf26-overlay__copy h2 em{color:#367c82!important}.bf26-overlay__cta{background:#234b60!important;color:#fff!important}.bf26-overlay__discount{background:#d1e7e4!important;color:#18384a!important}
+          CM_EOF
+          cat > /tmp/cm-payload/preview.js <<'CM_EOF'
+          /* Black Friday 2026: cortinilla de campaña compartida y control diario. */
+          (function () {
+          	'use strict';
+          
+          	function init() {
+          		var overlay = document.getElementById('bf26-overlay');
+          		if (!overlay) { return; }
+          
+          		var panel = overlay.querySelector('.bf26-overlay__panel');
+          		var enterButton = overlay.querySelector('[data-bf26-enter]');
+          		var previousFocus = null;
+          		var seenKey = 'emdo_cm2026_curtain_last_seen';
+          		var fallbackSessionKey = 'emdo_cm2026_curtain_session_seen';
+          
+          		// Use the visitor's calendar date, not a rolling 24-hour timer.
+          		// This makes the curtain eligible again on the following local day.
+          		function todayLocal() {
+          			var now = new Date();
+          			return String(now.getFullYear()) + '-' +
+          				String(now.getMonth() + 1).padStart(2, '0') + '-' +
+          				String(now.getDate()).padStart(2, '0');
+          		}
+          
+          		function curtainSeen() {
+          			var today = todayLocal();
+          			try { if (window.localStorage.getItem(seenKey) === today) { return true; } }
+          			catch (error) { /* Fall through to cookie and session storage. */ }
+          			try {
+          				if (document.cookie.split(';').some(function (part) {
+          					return part.trim() === seenKey + '=' + today;
+          				})) { return true; }
+          			} catch (error) { /* Cookie access may be disabled. */ }
+          			try { return window.sessionStorage.getItem(fallbackSessionKey) === today; }
+          			catch (error) { return false; }
+          		}
+          
+          		function rememberDismissal() {
+          			var today = todayLocal();
+          			try { window.localStorage.setItem(seenKey, today); }
+          			catch (error) { /* Cookie/session fallback below. */ }
+          			try {
+          				var tomorrow = new Date();
+          				tomorrow.setHours(24, 0, 0, 0);
+          				document.cookie = seenKey + '=' + today +
+          					';expires=' + tomorrow.toUTCString() + ';path=/;SameSite=Lax';
+          			} catch (error) { /* Cookie access may be disabled. */ }
+          			try { window.sessionStorage.setItem(fallbackSessionKey, today); }
+          			catch (error) { /* The close action remains functional. */ }
+          		}
+          
+          		function openCurtain() {
+          			// Record the impression as soon as it is shown. Navigation before
+          			// dismissal must not cause a second popup on another page.
+          			rememberDismissal();
+          			previousFocus = document.activeElement;
+          			overlay.hidden = false;
+          			document.body.classList.add('bf26-modal-open');
+          			if (panel) { panel.focus({ preventScroll: true }); }
+          		}
+          
+          		function closeCurtain(goToOffers) {
+          			overlay.hidden = true;
+          			document.body.classList.remove('bf26-modal-open');
+          			rememberDismissal();
+          			if (goToOffers) {
+          				var section = document.getElementById('ofertas');
+          				if (section) {
+          					section.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+          				}
+          			} else if (previousFocus && typeof previousFocus.focus === 'function') {
+          				previousFocus.focus({ preventScroll: true });
+          			}
+          		}
+          
+          		Array.prototype.forEach.call(document.querySelectorAll('[data-bf26-close]'), function (button) {
+          			button.addEventListener('click', function () { closeCurtain(false); });
+          		});
+          		Array.prototype.forEach.call(document.querySelectorAll('[data-bf26-open]'), function (button) {
+          			button.addEventListener('click', openCurtain);
+          		});
+          		if (enterButton) {
+          			enterButton.addEventListener('click', function () { closeCurtain(true); });
+          		}
+          		var backdrop = overlay.querySelector('.bf26-overlay__backdrop');
+          		if (backdrop) {
+          			backdrop.addEventListener('click', function () { closeCurtain(false); });
+          		}
+          
+          		document.addEventListener('keydown', function (event) {
+          			if (overlay.hidden) { return; }
+          			if (event.key === 'Escape') {
+          				event.preventDefault();
+          				closeCurtain(false);
+          				return;
+          			}
+          			if (event.key !== 'Tab') { return; }
+          			var focusables = Array.prototype.slice.call(overlay.querySelectorAll('button:not([disabled]),a[href],input:not([disabled])'));
+          			if (!focusables.length) { event.preventDefault(); return; }
+          			var first = focusables[0], last = focusables[focusables.length - 1];
+          			if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+          			else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+          		});
+          
+          		function copyLegacy(value) {
+          			var input = document.createElement('textarea');
+          			input.value = value;
+          			input.style.position = 'fixed';
+          			input.style.opacity = '0';
+          			document.body.appendChild(input);
+          			input.select();
+          			var copied = document.execCommand && document.execCommand('copy');
+          			document.body.removeChild(input);
+          			return !!copied;
+          		}
+          
+          		Array.prototype.forEach.call(document.querySelectorAll('[data-bf26-copy]'), function (button) {
+          			button.addEventListener('click', function () {
+          				var value = button.getAttribute('data-bf26-copy');
+          				if (!value) { return; }
+          				var original = button.innerHTML;
+          				var report = function (success) {
+          					button.textContent = success ? '¡Copiado!' : 'Selecciona: ' + value;
+          					setTimeout(function () { button.innerHTML = original; }, 1800);
+          				};
+          				if (navigator.clipboard && navigator.clipboard.writeText) {
+          					navigator.clipboard.writeText(value).then(function () { report(true); }).catch(function () { report(copyLegacy(value)); });
+          				} else {
+          					report(copyLegacy(value));
+          				}
+          			});
+          		});
+          
+          		// Both the landing and the rest of the shop use the same daily key.
+          		// A user can reopen the presentation explicitly from the landing.
+          		if (!curtainSeen()) { openCurtain(); }
+          	}
+          
+          	if (document.readyState === 'loading') {
+          		document.addEventListener('DOMContentLoaded', init);
+          	} else {
+          		init();
+          	}
+          })();
+          CM_EOF
+          cat > /tmp/cm-payload/audit.php <<'CM_EOF'
+          <?php
+          $expected=array('BFEMDO'=>12,'BFMONTJAM'=>10,'BFSELECTOS'=>5,'BFISABEL'=>5,'BFANAMARY'=>5,'BFIKORE'=>5,'BFPAJARETE'=>5);
+          if((new DateTimeImmutable('now',new DateTimeZone('Europe/Madrid')))->format('Y-m-d')==='2026-11-30') $expected['BFTOLECARNES']=10;
+          foreach($expected as $code=>$amount){$c=new WC_Coupon($code);if(!$c->get_id()||$c->get_discount_type()!=='percent'||abs((float)$c->get_amount()-$amount)>0.001||($c->get_date_expires()&&$c->get_date_expires()->getTimestamp()<time())) throw new RuntimeException('Coupon mismatch or expired: '.$code); echo $code.' '.$amount."% verified\n";}
+          CM_EOF
+          cat > /tmp/cm-payload/migrate.php <<'CM_EOF'
+          <?php
+          $old=get_page_by_path('black-friday-2026',OBJECT,'page');if(!$old)throw new RuntimeException('Missing original page');
+          $new=get_page_by_path('cyber-monday-2026',OBJECT,'page');
+          $s=array('old_id'=>$old->ID,'old_status'=>$old->post_status,'new_id'=>$new?$new->ID:0,'new_status'=>$new?$new->post_status:'');file_put_contents(getenv('CM_BACKUP').'/pages.json',wp_json_encode($s));
+          if(!$new){$id=wp_insert_post(array('post_type'=>'page','post_title'=>'Cyber Monday 2026','post_name'=>'cyber-monday-2026','post_status'=>'publish','post_author'=>$old->post_author,'post_content'=>$old->post_content,'post_parent'=>$old->post_parent),true);if(is_wp_error($id))throw new RuntimeException($id->get_error_message());$s['created_id']=$id;file_put_contents(getenv('CM_BACKUP').'/pages.json',wp_json_encode($s));$tpl=get_post_meta($old->ID,'_wp_page_template',true);if($tpl)update_post_meta($id,'_wp_page_template',$tpl);}
+          else{if(is_wp_error(wp_update_post(array('ID'=>$new->ID,'post_status'=>'publish'),true)))throw new RuntimeException('Cannot publish Cyber page');}
+          if(is_wp_error(wp_update_post(array('ID'=>$old->ID,'post_status'=>'draft'),true)))throw new RuntimeException('Cannot unpublish BF');
+          CM_EOF
+          cat > /tmp/cm-payload/restore.php <<'CM_EOF'
+          <?php
+          $s=json_decode(file_get_contents(getenv('CM_BACKUP').'/pages.json'),true);wp_update_post(array('ID'=>$s['old_id'],'post_status'=>$s['old_status']));if(!empty($s['created_id']))wp_delete_post($s['created_id'],true);elseif($s['new_id'])wp_update_post(array('ID'=>$s['new_id'],'post_status'=>$s['new_status']));
+          CM_EOF
+          
+          for f in /tmp/cm-payload/*.php; do php -l "$f"; done
+          node --check /tmp/cm-payload/preview.js
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          STAGE="/tmp/emdo-cm-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "install -d -m 0700 '$STAGE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/cm-payload/* "$USER@$HOST:$STAGE/"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "bash -s -- '$GITHUB_RUN_ID'" <<'REMOTE'
+          set -Eeuo pipefail
+          RUN="$1"
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          PHP='/opt/plesk/php/8.2/bin/php'
+          WP='/usr/local/bin/wp'
+          MU="$ROOT/wp-content/mu-plugins"
+          STAGE="/tmp/emdo-cm-$RUN"
+          BACKUP="$HOME/.elmercado-rollbacks/cyber-monday-2026/$RUN"
+          DEST="$MU/emdo-cyber-monday-2026"
+          MODULE="$MU/emdo-black-friday-2026-preview.php"
+          HOMEFILE="$MU/emdo-home-black-friday-feature-20261112.php"
+          wpcli(){ "$PHP" -d memory_limit=768M "$WP" "$@" --path="$ROOT" --allow-root; }
+          case "$(wpcli option get siteurl)" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 5;; esac
+          test -f "$MODULE" && test -f "$HOMEFILE"
+          for f in "$STAGE"/*.php; do "$PHP" -l "$f"; done
+          wpcli eval-file "$STAGE/audit.php"
+          install -d -m 0700 "$BACKUP"
+          cp -p "$MODULE" "$BACKUP/bootstrap.php"
+          cp -p "$HOMEFILE" "$BACKUP/home.php"
+          if [ -d "$DEST" ]; then cp -a "$DEST" "$BACKUP/assets"; fi
+          export CM_BACKUP="$BACKUP"
+          purge(){
+           wpcli eval 'if(function_exists("elmercado_flush_home_cache")) elmercado_flush_home_cache();'
+           for d in elmercado-home-static elmercado-hot-static-v1 elmercado-product-static-v1 elmercado-category-static-v1; do
+            if [ -d "$ROOT/wp-content/uploads/$d" ]; then find "$ROOT/wp-content/uploads/$d" -maxdepth 1 -type f -name '*.html' -delete; fi
+           done
+          }
+          rollback(){
+           rc=$?; trap - EXIT
+           if [ "$rc" -ne 0 ]; then
+            cp -p "$BACKUP/bootstrap.php" "$MODULE"
+            cp -p "$BACKUP/home.php" "$HOMEFILE"
+            rm -rf "$DEST"
+            if [ -d "$BACKUP/assets" ]; then cp -a "$BACKUP/assets" "$DEST"; fi
+            if [ -f "$BACKUP/pages.json" ]; then wpcli eval-file "$STAGE/restore.php" || true; fi
+            purge || true
+            echo CM_ROLLBACK
+           fi
+           rm -rf "$STAGE"
+           exit "$rc"
+          }
+          trap rollback EXIT
+          install -d -m 0755 "$DEST"
+          for f in landing.php preview.css curtain.css preview.js; do install -m 0644 "$STAGE/$f" "$DEST/$f"; done
+          for f in tolecarnes-grill.jpg selectos-foie.jpg; do install -m 0644 "$MU/emdo-black-friday-2026-preview/$f" "$DEST/$f"; done
+          wpcli eval-file "$STAGE/migrate.php"
+          install -m 0644 "$STAGE/bootstrap.php" "$MODULE"
+          install -m 0644 "$STAGE/home.php" "$HOMEFILE"
+          purge
+          BASE='https://www.elmercadodeorigen.com'
+          curl -fsSL --retry 2 --max-time 45 "$BASE/cyber-monday-2026/?verify=$RUN" -o "$STAGE/landing.html"
+          curl -fsSL --retry 2 --max-time 45 "$BASE/" -o "$STAGE/home.html"
+          for c in BFEMDO BFMONTJAM BFSELECTOS BFISABEL BFANAMARY BFIKORE BFPAJARETE; do grep -Fq "$c" "$STAGE/landing.html"; done
+          grep -Fq 'superiores a 150' "$STAGE/landing.html"
+          grep -Fq 'CYBER' "$STAGE/home.html"
+          grep -Fq '/cyber-monday-2026/' "$STAGE/home.html"
+          grep -Fq 'id="bf26-overlay"' "$STAGE/home.html"
+          ! grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre' "$STAGE/home.html"
+          curl -fsSL --max-time 30 "$BASE/wp-content/mu-plugins/emdo-cyber-monday-2026/preview.js" >/dev/null
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/black-friday-2026/?verify=$RUN")" = 302
+          echo CM_DEPLOY_VERIFIED
+          REMOTE
+          
