@@ -1,0 +1,116 @@
+name: Disable only Montjam automatic 2.5 percent ham rule
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/disable-montjam-extra-20261130.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-montjam-extra-rule
+  cancel-in-progress: false
+jobs:
+  audit-and-disable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Inspect live rules and disable only uniquely verified promotion
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/emdo-montjam-extra.php <<'PHP'
+          <?php
+          if (!defined('WP_CLI') || !WP_CLI || !class_exists('WC_Coupon')) throw new RuntimeException('WP CLI / WooCommerce required');
+          if (!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),array('elmercadodeorigen.com','www.elmercadodeorigen.com'),true)) throw new RuntimeException('Wrong site');
+          global $wpdb;
+          $coupon=new WC_Coupon('BFMONTJAM');
+          if(!$coupon->get_id() || $coupon->get_discount_type()!=='percent' || abs((float)$coupon->get_amount()-10)>0.001) throw new RuntimeException('BFMONTJAM is not 10%');
+          $cid=$coupon->get_id(); $coupon_before=$coupon->get_data();
+          $vendor=get_user_by('login','montjam');if(!$vendor)$vendor=get_user_by('slug','montjam');if(!$vendor)throw new RuntimeException('Montjam vendor not found');
+          $ids=get_posts(array('post_type'=>'product','post_status'=>array('publish','private','draft'),'author'=>$vendor->ID,'posts_per_page'=>-1,'fields'=>'ids','suppress_filters'=>true));
+          $hamids=array();$product_names=array();
+          foreach($ids as $id){$p=wc_get_product($id);if(!$p)continue;$name=remove_accents(strtolower($p->get_name()));$slug=$p->get_slug();if(preg_match('/jamon/',$slug.' '.$name)&&preg_match('/bellota/',$slug.' '.$name)&&preg_match('/100/',$slug.' '.$name)&&!preg_match('/lonchead|sobres|pack|surtido/',$slug.' '.$name)){ $hamids[]=(int)$id;$product_names[$id]=$p->get_name();foreach($p->get_children() as $child){$hamids[]=(int)$child;$product_names[$child]=$p->get_name();}}}
+          echo 'MONTJAM_HAM_PARENTS '.wp_json_encode(array_intersect_key($product_names,array_flip($ids)),JSON_UNESCAPED_UNICODE)."\n";
+          $active=(array)get_option('active_plugins',array());echo 'DISCOUNT_PLUGINS '.wp_json_encode(array_values(array_filter($active,function($p){return preg_match('/discount|dynamic.pric|coupon|flycart|pricing/i',$p);})))."\n";
+          $tables=$wpdb->get_col('SHOW TABLES');echo 'RULE_TABLES '.wp_json_encode(array_values(array_filter($tables,function($t){return preg_match('/discount|wdr_|pricing|rule/i',$t);})))."\n";
+          $table=$wpdb->prefix.'wdr_rules';
+          if(!in_array($table,$tables,true))throw new RuntimeException('Flycart rules table not present; no changes');
+          $columns=$wpdb->get_col("SHOW COLUMNS FROM \x60$table\x60");
+          echo 'RULE_COLUMNS '.wp_json_encode($columns)."\n";
+          foreach(array('id','title','enabled','filters') as $col)if(!in_array($col,$columns,true))throw new RuntimeException('Unrecognized schema');
+          $rows=$wpdb->get_results("SELECT * FROM \x60$table\x60 ORDER BY id",ARRAY_A);
+          if(!is_array($rows))throw new RuntimeException('Rule read failed');
+          function emdo_mj_dec($v){if(!is_string($v))return $v;$j=json_decode($v,true);return json_last_error()===JSON_ERROR_NONE?$j:maybe_unserialize($v);}
+          function emdo_mj_percent($v){
+           if(!is_array($v))return false;
+           $type=strtolower((string)($v['type']??$v['discount_type']??$v['operator']??''));
+           if(in_array($type,array('percentage','percent','percentage_discount','percent_discount'),true)){
+           foreach(array('value','amount','discount_value','discount_amount','percentage') as $k)if(isset($v[$k])&&is_numeric($v[$k])&&abs((float)$v[$k]-2.5)<0.000001)return true;
+           }
+           foreach($v as $child)if(is_array($child)&&emdo_mj_percent($child))return true;
+           return false;
+          }
+          function emdo_mj_product_filters($v,&$found,&$bad){
+           if(!is_array($v))return;
+           $type=strtolower((string)($v['type']??''));
+           if(in_array($type,array('products','product','product_ids'),true)){
+           $method=strtolower((string)($v['method']??$v['operator']??''));
+           if(!in_array($method,array('in_list','in','include','inlist','in_array',''),true)){$bad=true;return;}
+           $vals=$v['value']??$v['values']??$v['product_ids']??array();
+           if(is_string($vals))$vals=preg_split('/[\s,]+/',$vals,-1,PREG_SPLIT_NO_EMPTY);
+           if(!is_array($vals)||!$vals){$bad=true;return;}
+           foreach($vals as $val){if(!is_numeric($val)||((int)$val)<=0){$bad=true;return;}$found[]=(int)$val;}
+           return;
+           }
+           if($type!=='' && !in_array($type,array('and','or','group'),true))$bad=true;
+           foreach($v as $child)if(is_array($child))emdo_mj_product_filters($child,$found,$bad);
+          }
+          $matches=array();
+          foreach($rows as $row){
+           $title=(string)$row['title'];$percent=false;$adj=array();
+           foreach($row as $k=>$v){if(preg_match('/adjustment|discount/i',$k)){ $d=emdo_mj_dec($v);if(is_array($d)){$adj[$k]=$d;if(emdo_mj_percent($d))$percent=true;}}}
+           $filter=emdo_mj_dec($row['filters']);$found=array();$bad=false;emdo_mj_product_filters($filter,$found,$bad);$found=array_values(array_unique($found));
+           $scope=$found&&!$bad&&!array_diff($found,$hamids);
+           if($percent||preg_match('/montjam|monham|2[,.]5/i',$title)){
+           echo 'CANDIDATE '.wp_json_encode(array('id'=>$row['id'],'title'=>$title,'enabled'=>$row['enabled'],'deleted'=>$row['deleted']??null,'filters'=>$filter,'adjustments'=>$adj,'scope_verified'=>(bool)$scope,'percent_verified'=>$percent),JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)."\n";
+           }
+           if($percent && $scope && empty($row['deleted']))$matches[]=$row;
+          }
+          if(count($matches)!==1)throw new RuntimeException('Expected exactly one 2.5% rule restricted to Montjam 100% bellota hams; found '.count($matches).'; no changes');
+          $target=$matches[0];$id=(int)$target['id'];
+          if((string)$target['enabled']==='0'){echo "RULE_ALREADY_DISABLED id=$id\n";exit(0);}
+          if((string)$target['enabled']!=='1')throw new RuntimeException('Unknown enabled value');
+          $backup=getenv('HOME').'/.elmercado-rollbacks/montjam-extra-20261130';
+          if(!is_dir($backup)&&!mkdir($backup,0700,true))throw new RuntimeException('Backup directory failed');
+          $file=$backup.'/rule-'.$id.'-'.gmdate('Ymd-His').'.json';
+          if(file_put_contents($file,wp_json_encode($target),LOCK_EX)===false)throw new RuntimeException('Backup failed');chmod($file,0600);
+          $wpdb->query('START TRANSACTION');
+          try{
+           $updated=$wpdb->update($table,array('enabled'=>0),array('id'=>$id,'enabled'=>1),array('%d'),array('%d','%d'));
+           if($updated!==1)throw new RuntimeException('Expected one row updated');
+           $after=$wpdb->get_row($wpdb->prepare("SELECT * FROM \x60$table\x60 WHERE id=%d",$id),ARRAY_A);
+           $expected=$target;$expected['enabled']='0';if((string)$after['enabled']!=='0')throw new RuntimeException('Rule still enabled');
+           unset($after['enabled'],$expected['enabled']);if($after!==$expected)throw new RuntimeException('Other rule properties changed');
+           if((new WC_Coupon($cid))->get_data()!=$coupon_before)throw new RuntimeException('Coupon unexpectedly changed');
+           $wpdb->query('COMMIT');
+          }catch(Throwable $e){$wpdb->query('ROLLBACK');throw $e;}
+          echo 'MONTJAM_EXTRA_DISABLED '.wp_json_encode(array('id'=>$id,'title'=>$target['title'],'enabled_before'=>1,'enabled_after'=>0,'coupon'=>'BFMONTJAM','coupon_amount'=>10))."\n";
+          PHP
+          php -l /tmp/emdo-montjam-extra.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          REMOTE="/tmp/emdo-montjam-extra-$GITHUB_RUN_ID.php"
+          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-montjam-extra.php "$USER@$HOST:$REMOTE"
+          trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file '$REMOTE' --path='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs' --allow-root" | tee /tmp/emdo-montjam-extra-report.txt
+          grep -Eq 'MONTJAM_EXTRA_DISABLED|RULE_ALREADY_DISABLED' /tmp/emdo-montjam-extra-report.txt
