@@ -1,0 +1,81 @@
+name: Save Cyber Monday campaign draft only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fluentcrm-cyber-monday-draft-20261130.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-cm-draft-only
+  cancel-in-progress: false
+jobs:
+  save-draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Save unscheduled FluentCRM draft without sending
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/cm-draft.php <<'PHP'
+          <?php
+          if (!defined('WP_CLI') || !WP_CLI) throw new RuntimeException('WP CLI required');
+          if (!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)), ['elmercadodeorigen.com','www.elmercadodeorigen.com'], true)) throw new RuntimeException('Wrong site');
+          $class = '\FluentCrm\App\Models\Campaign';
+          if (!class_exists($class)) throw new RuntimeException('FluentCRM unavailable');
+          $title = 'Cyber Monday 2026 · Semana de ofertas';
+          $subject = 'Cyber Monday: una semana más para disfrutar de lo bueno';
+          $preheader = 'Hasta un 12 % de descuento y un miniqueso de regalo con Hidalgo.';
+          $html = trim(file_get_contents($args[0]));
+          if (strlen($html)<8000 || !str_contains($html,'##crm.unsubscribe_url##')) throw new RuntimeException('HTML validation');
+          $existing=$class::where('title',$title)->first();
+          if ($existing && (string)$existing->status!=='draft') throw new RuntimeException('Existing campaign is not a draft');
+          $admins=get_users(['role'=>'administrator','orderby'=>'ID','order'=>'ASC','number'=>30]);
+          $admin=null; foreach($admins as $u){if(user_can($u,'fcrm_manage_emails') || user_can($u,'manage_options')){$admin=$u;break;}}
+          if(!$admin) throw new RuntimeException('Administrator unavailable');
+          wp_set_current_user((int)$admin->ID);
+          function emdo_cm_draft_request($method,$route,$params){
+           $request=new WP_REST_Request($method,$route);$request->set_body_params($params);
+           $response=rest_do_request($request);
+           if(is_wp_error($response) || $response->get_status()>=400)throw new RuntimeException('FluentCRM REST draft operation failed');
+           return $response->get_data();
+          }
+          if(!$existing){
+           emdo_cm_draft_request('POST','/fluent-crm/v2/campaigns',['title'=>$title,'design_template'=>'raw_html']);
+           $existing=$class::where('title',$title)->first();
+          }
+          if(!$existing || (string)$existing->status!=='draft')throw new RuntimeException('Could not create draft');
+          $id=(int)$existing->id;
+          emdo_cm_draft_request('PUT','/fluent-crm/v2/campaigns/'.$id,['title'=>$title,'design_template'=>'raw_html','email_subject'=>$subject,'email_pre_header'=>$preheader,'email_body'=>$html]);
+          $check=$class::find($id);
+          if(!$check || (string)$check->status!=='draft' || (string)$check->email_subject!==$subject || trim((string)$check->email_body)!==$html)throw new RuntimeException('Draft verification failed');
+          echo 'CYBER_MONDAY_DRAFT_SAVED id='.$id.' status=draft'."\n";
+          PHP
+          cat > /tmp/cm-draft.html <<'HTML'
+          <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Semana Cyber Monday · El Mercado de Origen</title></head><body style="margin:0;padding:0;background:#e4efed;font-family:Arial,Helvetica,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e4efed"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#f5f8f7;border-radius:8px;overflow:hidden"><tr><td align="center" style="padding:20px"><a href="https://www.elmercadodeorigen.com/"><img src="https://www.elmercadodeorigen.com/wp-content/uploads/2021/03/Logo-sin-fondo-150x150.jpg" alt="El Mercado de Origen" width="90" style="display:block;width:90px;height:auto;border:0"></a></td></tr><tr><td align="center" style="padding:34px 22px;background:#18384a;color:#ffffff"><p style="font-size:12px;letter-spacing:2px;color:#c2e7dc;font-weight:bold;margin:0 0 12px">SEMANA CYBER MONDAY 2026</p><h1 style="font:normal 36px/1.12 Georgia,serif;color:#ffffff;margin:0 0 16px">Una semana más<br>para disfrutar de lo bueno.</h1><p style="font-size:20px;font-weight:bold;color:#c2e7dc;margin:0 0 12px">Hasta un 12 % de descuento</p><p style="font-size:15px;line-height:1.6;margin:0 0 20px">El Black Friday ha terminado, pero nuestros productores todavía tienen mucho que ofrecerte. Descubre las nuevas promociones de Cyber Monday.</p><a href="https://www.elmercadodeorigen.com/cyber-monday-2026/" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px">Ver todas las ofertas →</a></td></tr><tr><td align="center" style="padding:26px 22px 10px"><h2 style="font:normal 27px Georgia,serif;color:#18384a;margin:0">Del productor a tu mesa</h2></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><div style="font-size:42px;font-weight:bold;color:#205a60">−12%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Hidalgo de la Jara</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Jamones, paletas y embutidos. Además, un miniqueso de regalo en pedidos de Hidalgo superiores a 150 €, hasta agotar existencias.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFEMDO</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><img src="https://www.elmercadodeorigen.com/wp-content/uploads/2026/09/Jamon-de-bellota-100-iberico-768x1024-1.jpg" alt="Montjam" width="220" style="display:block;width:220px;max-width:100%;height:auto;border:0;border-radius:5px;margin:0 auto 15px"><div style="font-size:42px;font-weight:bold;color:#205a60">−10%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Montjam</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Descubre sus jamones, paletas y embutidos ibéricos.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFMONTJAM</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><img src="https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-cyber-monday-2026/tolecarnes-grill.jpg" alt="Tolecarnes · solo el lunes 30 de noviembre" width="480" style="display:block;width:480px;max-width:100%;height:auto;border:0;border-radius:5px;margin:0 auto 15px"><div style="font-size:42px;font-weight:bold;color:#205a60">−10%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Tolecarnes · solo el lunes 30 de noviembre</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Envío gratuito a toda la Comunidad de Madrid y la provincia de Toledo. Promoción válida únicamente el 30 de noviembre.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFTOLECARNES</span></td></tr></table></td></tr><tr><td align="center" style="padding:26px 22px 10px"><h2 style="font:normal 27px Georgia,serif;color:#18384a;margin:0">Más sabores, un 5 % menos</h2></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><img src="https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-cyber-monday-2026/selectos-foie.jpg" alt="Selectos de Castilla" width="480" style="display:block;width:480px;max-width:100%;height:auto;border:0;border-radius:5px;margin:0 auto 15px"><div style="font-size:30px;font-weight:bold;color:#205a60">−5%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Selectos de Castilla</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Foie, magret y especialidades de pato.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFSELECTOS</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><div style="font-size:30px;font-weight:bold;color:#205a60">−5%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Chocolates Artesanos Isabel</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Chocolate artesano.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFISABEL</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><div style="font-size:30px;font-weight:bold;color:#205a60">−5%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">La Huerta de Ana Mary</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Productos de la huerta.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFANAMARY</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><div style="font-size:30px;font-weight:bold;color:#205a60">−5%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Ikore Kofi</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Café.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFIKORE</span></td></tr></table></td></tr><tr><td style="padding:8px 20px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:20px"><div style="font-size:30px;font-weight:bold;color:#205a60">−5%</div><h3 style="font:normal 24px Georgia,serif;color:#18384a;margin:8px 0">Quesos Pajarete</h3><p style="font-size:15px;line-height:1.55;color:#243b46;margin:10px 0 14px">Quesos artesanos.</p><span style="display:inline-block;background:#e7f1ed;color:#234b60;border:1px dashed #367c82;padding:9px 14px;font-weight:bold;letter-spacing:.5px;border-radius:4px">BFPAJARETE</span></td></tr></table></td></tr><tr><td align="center" style="padding:24px;background:#e2efea;color:#18384a"><h2 style="font:normal 25px Georgia,serif;margin:0 0 10px">Club EMDO</h2><p style="font-size:15px;line-height:1.6;margin:0">Acumula el 1 % de cashback habitual en tu monedero al comprar con tu cuenta.</p></td></tr><tr><td align="center" style="background:#18384a;color:#ffffff;padding:28px 22px"><h2 style="font:normal 26px Georgia,serif;margin:0 0 12px">No te pierdas ninguna oferta</h2><p style="font-size:15px;line-height:1.6;margin:0 0 18px">Consulta todas las promociones y sus condiciones en nuestra web.</p><a href="https://www.elmercadodeorigen.com/cyber-monday-2026/" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:14px 20px;border-radius:5px">Ver todas las ofertas de Cyber Monday →</a><p style="font-size:15px;margin:24px 0 12px">Síguenos también en nuestros canales:</p><a href="https://whatsapp.com/channel/0029VbE9YBkIN9iuvrocPb3x" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:11px 16px;margin:4px;border-radius:4px">WhatsApp</a> <a href="https://t.me/elmercadodeorigen" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:11px 16px;margin:4px;border-radius:4px">Telegram</a></td></tr><tr><td align="center" style="padding:20px;color:#405760;font-size:12px;line-height:1.7">Aplica el cupón correspondiente al productor. Regalos sujetos a existencias. Consulta las condiciones completas en la web.<br>El Mercado de Origen · <a href="##crm.unsubscribe_url##" style="color:#234b60">Date de baja</a> · <a href="##crm.manage_subscription_url##" style="color:#234b60">Gestionar suscripción</a></td></tr></table></td></tr></table></body></html>
+          HTML
+          php -l /tmp/cm-draft.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          STAGE="/tmp/emdo-cm-draft-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "install -d -m 0700 '$STAGE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/cm-draft.php /tmp/cm-draft.html "$USER@$HOST:$STAGE/"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "bash -s -- '$STAGE'" <<'REMOTE' | tee /tmp/cm-draft-result.txt
+          set -Eeuo pipefail
+          STAGE="$1"
+          trap 'rm -rf "$STAGE"' EXIT
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file "$STAGE/cm-draft.php" "$STAGE/cm-draft.html" --path="$ROOT" --allow-root
+          REMOTE
+          grep -Eq '^CYBER_MONDAY_DRAFT_SAVED id=[0-9]+ status=draft' /tmp/cm-draft-result.txt
