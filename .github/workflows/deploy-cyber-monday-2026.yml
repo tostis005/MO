@@ -593,7 +593,28 @@ jobs:
           }
           @media(prefers-reduced-motion:reduce){.bf26-overlay *{scroll-behavior:auto!important}}
           
-          .bf26-overlay__panel{background:#f5f8f7!important}.bf26-overlay__art{background:#dcebea!important}.bf26-overlay__copy h2{color:#18384a!important}.bf26-overlay__copy h2 em{color:#367c82!important}.bf26-overlay__cta{background:#234b60!important;color:#fff!important}.bf26-overlay__discount{background:#d1e7e4!important;color:#18384a!important}
+          /* CM26 accessible light curtain: every text and interaction has explicit contrast. */
+          .bf26-overlay__panel{background:#f5f8f7!important;color:#243b46!important;border-color:#a5bdbf!important}
+          .bf26-overlay__panel::before{border-color:#b7cbca}
+          .bf26-overlay__panel::after{content:"CYBER";color:#18384a07}
+          .bf26-overlay__art{background:#dcebea!important;border-radius:12px}
+          .bf26-overlay__copy h2{color:#18384a!important;font-size:clamp(60px,7vw,105px);line-height:.92}
+          .bf26-overlay__copy h2 em{color:#205a60!important}
+          .bf26-overlay__copy>p{color:#243b46!important}
+          .bf26-overlay__copy>p strong{color:#205a60!important;font-weight:800}
+          .bf26-overlay__close{background:#edf4f2!important;border:1px solid #64848b!important;color:#234b60!important}
+          .bf26-overlay__close:hover{background:#d8e8e4!important;color:#17364a!important}
+          .bf26-overlay__skip{color:#234b60!important;font-size:13px!important;font-weight:600}
+          .bf26-overlay__skip:hover{color:#17364a!important}
+          .bf26-overlay__cta{background:#234b60!important;color:#fff!important}
+          .bf26-overlay__cta:hover{background:#17364a!important;color:#fff!important}
+          .bf26-overlay__cta:focus-visible,.bf26-overlay__close:focus-visible,.bf26-overlay__skip:focus-visible{outline:3px solid #205a60!important;outline-offset:4px}
+          .bf26-overlay__discount.bf26-campaign-stamp{background:#d1e7e4!important;color:#18384a!important;border-color:#64848b;outline-color:#a7ccca}
+          .bf26-overlay__discount.bf26-campaign-stamp strong,.bf26-overlay__discount.bf26-campaign-stamp strong em,.bf26-overlay__discount.bf26-campaign-stamp small,.bf26-overlay__discount.bf26-campaign-stamp>span,.bf26-overlay__discount.bf26-campaign-stamp>span b{color:#18384a!important;text-shadow:none}
+          .bf26-overlay__asterisk{color:#205a60}
+          .bf26-overlay__circle{border-color:#64848b}
+          @media(max-width:760px){.bf26-overlay__copy h2{font-size:clamp(45px,12vw,78px);letter-spacing:-.065em}.bf26-overlay__copy>p{line-height:1.55}.bf26-overlay__skip{font-size:13px!important}}
+          @media(max-width:380px){.bf26-overlay__layout{padding-inline:19px}.bf26-overlay__copy h2{font-size:clamp(42px,12vw,48px)}}
           CM_EOF
           cat > /tmp/cm-payload/preview.css <<'CM_EOF'
           /* EMDO Black Friday 2026 — lightweight standalone curtain.
@@ -666,7 +687,28 @@ jobs:
           }
           @media(prefers-reduced-motion:reduce){.bf26-overlay *{scroll-behavior:auto!important}}
           
-          .bf26-overlay__panel{background:#f5f8f7!important}.bf26-overlay__art{background:#dcebea!important}.bf26-overlay__copy h2{color:#18384a!important}.bf26-overlay__copy h2 em{color:#367c82!important}.bf26-overlay__cta{background:#234b60!important;color:#fff!important}.bf26-overlay__discount{background:#d1e7e4!important;color:#18384a!important}
+          /* CM26 accessible light curtain: every text and interaction has explicit contrast. */
+          .bf26-overlay__panel{background:#f5f8f7!important;color:#243b46!important;border-color:#a5bdbf!important}
+          .bf26-overlay__panel::before{border-color:#b7cbca}
+          .bf26-overlay__panel::after{content:"CYBER";color:#18384a07}
+          .bf26-overlay__art{background:#dcebea!important;border-radius:12px}
+          .bf26-overlay__copy h2{color:#18384a!important;font-size:clamp(60px,7vw,105px);line-height:.92}
+          .bf26-overlay__copy h2 em{color:#205a60!important}
+          .bf26-overlay__copy>p{color:#243b46!important}
+          .bf26-overlay__copy>p strong{color:#205a60!important;font-weight:800}
+          .bf26-overlay__close{background:#edf4f2!important;border:1px solid #64848b!important;color:#234b60!important}
+          .bf26-overlay__close:hover{background:#d8e8e4!important;color:#17364a!important}
+          .bf26-overlay__skip{color:#234b60!important;font-size:13px!important;font-weight:600}
+          .bf26-overlay__skip:hover{color:#17364a!important}
+          .bf26-overlay__cta{background:#234b60!important;color:#fff!important}
+          .bf26-overlay__cta:hover{background:#17364a!important;color:#fff!important}
+          .bf26-overlay__cta:focus-visible,.bf26-overlay__close:focus-visible,.bf26-overlay__skip:focus-visible{outline:3px solid #205a60!important;outline-offset:4px}
+          .bf26-overlay__discount.bf26-campaign-stamp{background:#d1e7e4!important;color:#18384a!important;border-color:#64848b;outline-color:#a7ccca}
+          .bf26-overlay__discount.bf26-campaign-stamp strong,.bf26-overlay__discount.bf26-campaign-stamp strong em,.bf26-overlay__discount.bf26-campaign-stamp small,.bf26-overlay__discount.bf26-campaign-stamp>span,.bf26-overlay__discount.bf26-campaign-stamp>span b{color:#18384a!important;text-shadow:none}
+          .bf26-overlay__asterisk{color:#205a60}
+          .bf26-overlay__circle{border-color:#64848b}
+          @media(max-width:760px){.bf26-overlay__copy h2{font-size:clamp(45px,12vw,78px);letter-spacing:-.065em}.bf26-overlay__copy>p{line-height:1.55}.bf26-overlay__skip{font-size:13px!important}}
+          @media(max-width:380px){.bf26-overlay__layout{padding-inline:19px}.bf26-overlay__copy h2{font-size:clamp(42px,12vw,48px)}}
           CM_EOF
           cat > /tmp/cm-payload/preview.js <<'CM_EOF'
           /* Black Friday 2026: cortinilla de campaña compartida y control diario. */
@@ -906,6 +948,14 @@ jobs:
           ! grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre' "$STAGE/home.html"
           curl -fsSL --max-time 30 "$BASE/wp-content/mu-plugins/emdo-cyber-monday-2026/preview.js" >/dev/null
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/black-friday-2026/?verify=$RUN")" = 302
+          curl -fsSL --max-time 30 "$BASE/wp-content/mu-plugins/emdo-cyber-monday-2026/curtain.css?verify=$RUN" -o "$STAGE/curtain-live.css"
+          curl -fsSL --max-time 30 "$BASE/wp-content/mu-plugins/emdo-cyber-monday-2026/preview.css?verify=$RUN" -o "$STAGE/preview-live.css"
+          for f in "$STAGE/curtain-live.css" "$STAGE/preview-live.css"; do
+           grep -Fq '.bf26-overlay__copy>p{color:#243b46!important}' "$f"
+           grep -Fq '.bf26-overlay__copy>p strong{color:#205a60!important' "$f"
+           grep -Fq '.bf26-overlay__close{background:#edf4f2!important' "$f"
+           grep -Fq '.bf26-overlay__skip{color:#234b60!important' "$f"
+          done
           echo CM_DEPLOY_VERIFIED
           REMOTE
           
