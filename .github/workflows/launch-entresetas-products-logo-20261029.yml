@@ -1,41 +1,25 @@
-name: Launch EntreSetas 29 listings and desktop store logo
+name: Disable EntreSetas storefront and supplier synchronization
 on:
-  workflow_run:
-    workflows: ['Deploy MDO Supplier Sync to production']
-    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/launch-entresetas-products-logo-20261029.yml'
   workflow_dispatch:
 permissions: {contents: read}
 concurrency:
   group: entre-setas-publication-once
   cancel-in-progress: false
 jobs:
-  launch:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+  disable:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 30
     env:
       STAGING_HOST: ${{ secrets.STAGING_HOST }}
       STAGING_PORT: ${{ secrets.STAGING_PORT }}
       STAGING_USER: ${{ secrets.STAGING_USER }}
       SSHPASS: ${{ secrets.STAGING_PASSWORD }}
-      EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-      - name: Check intended release
-        id: gate
-        run: |
-          set -Eeuo pipefail
-          if ! grep -q '^ \* Version: 1.0.72$' mdo-supplier-sync/mdo-supplier-sync.php; then
-            echo 'launch=false' >> "$GITHUB_OUTPUT"
-            echo "ENTRESETAS_PUBLICATION_RELEASE_NOT_SELECTED"
-            exit 0
-          fi
-          php -l .github/scripts/publish-entresetas-and-logo-20261029.php
-          echo 'launch=true' >> "$GITHUB_OUTPUT"
-      - name: Publish 29 reviewed products and configure official WCFM circular logo
-        if: steps.gate.outputs.launch == 'true'
+      - name: Disable vendor 4982, pause supplier 10 and hide products
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -63,13 +47,61 @@ jobs:
             done
           ')"
           test -n "$PROD_PATH"
-          DEPLOYED_SHA="$(sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "cat '$PROD_PATH/wp-content/plugins/mdo-supplier-sync/.emdo-deployed-sha'" | tr -d '\r\n')"
-          test "$DEPLOYED_SHA" = "$EXPECTED_SHA"
-          LOCAL_HASH="$(sha256sum mdo-supplier-sync/includes/class-mdo-woo-importer.php | cut -d ' ' -f1)"
-          REMOTE_HASH="$(sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "sha256sum '$PROD_PATH/wp-content/plugins/mdo-supplier-sync/includes/class-mdo-woo-importer.php' | cut -d ' ' -f1" | tr -d '\r\n')"
-          test "$LOCAL_HASH" = "$REMOTE_HASH"
-          REMOTE="/tmp/publish-entresetas-$GITHUB_RUN_ID.php"
-          sshpass -e scp $SCP .github/scripts/publish-entresetas-and-logo-20261029.php "$STAGING_USER@$STAGING_HOST:$REMOTE"
+          cat > /tmp/disable-entresetas.php <<'PHP'
+          <?php
+          if (!defined('ABSPATH') || !defined('WP_CLI') || !WP_CLI || !class_exists('WooCommerce') || !class_exists('MDO_Database')) throw new RuntimeException('Production WooCommerce/EMDO WP-CLI required');
+          foreach (['home','siteurl'] as $key) {
+           if (!in_array(strtolower((string)wp_parse_url((string)get_option($key),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true)) throw new RuntimeException('Production only');
+          }
+          global $wpdb;
+          $vendor=4982;
+          $user=get_user_by('id',$vendor);
+          $table=MDO_Database::table('suppliers');
+          $source=MDO_Database::table('source_products');
+          $supplier=$wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE id=%d AND code=%s AND vendor_user_id=%d",10,'entresetas',$vendor),ARRAY_A);
+          if (!$user || $user->user_login!=='entresetas' || !$supplier) throw new RuntimeException('Unexpected EntreSetas identity');
+          $ids=array_map('intval',$wpdb->get_col($wpdb->prepare("SELECT ID FROM {$wpdb->posts} WHERE post_type='product' AND post_author=%d AND post_status NOT IN ('trash','auto-draft') ORDER BY ID",$vendor)));
+          $linked=array_map('intval',$wpdb->get_col($wpdb->prepare("SELECT DISTINCT wc_product_id FROM {$source} WHERE supplier_id=%d AND wc_product_id>0",10)));
+          foreach ($linked as $id) {
+           if (get_post_type($id)!=='product' || (int)get_post_field('post_author',$id)!==$vendor) throw new RuntimeException('Unexpected linked product: '.$id);
+          }
+          $before=['supplier_active'=>(int)$supplier['active'],'disabled'=>(bool)get_user_meta($vendor,'_disable_vendor',true),'products'=>count($ids)];
+          if (getenv('EN_DISABLE_PHASE')==='apply') {
+           update_user_meta($vendor,'_disable_vendor',1);
+           if (false===$wpdb->update($table,['active'=>0],['id'=>10,'code'=>'entresetas','vendor_user_id'=>$vendor],['%d'],['%d','%s','%d'])) throw new RuntimeException('Could not pause supplier');
+           foreach ($ids as $id) {
+            $p=wc_get_product($id);
+            if (!$p) throw new RuntimeException('Invalid product '.$id);
+            delete_post_meta($id,'_mdo_entresetas_publication_user_requested');
+            delete_post_meta($id,'_mdo_entresetas_publication_requested_date');
+            $p->set_status('draft');
+            $p->set_catalog_visibility('hidden');
+            $p->save();
+            wc_delete_product_transients($id);
+           }
+           if (class_exists('WC_Cache_Helper')) WC_Cache_Helper::get_transient_version('product',true);
+           wp_cache_flush();
+           if (function_exists('rocket_clean_domain')) rocket_clean_domain();
+           if (function_exists('litespeed_purge_all')) litespeed_purge_all();
+           do_action('litespeed_purge_all');
+           echo 'ENTRESETAS_BEFORE='.wp_json_encode($before).PHP_EOL;
+          }
+          $bad=[];$public=[];
+          foreach ($ids as $id) {
+           $p=wc_get_product($id);
+           if (!$p || $p->get_status()!=='draft' || $p->get_catalog_visibility()!=='hidden' || get_post_meta($id,'_mdo_entresetas_publication_user_requested',true)) $bad[]=$id;
+           if ($p && ($p->is_visible() || $p->is_purchasable())) $public[]=$id;
+          }
+          $active=(int)$wpdb->get_var($wpdb->prepare("SELECT active FROM {$table} WHERE id=%d AND code=%s",10,'entresetas'));
+          $disabled=(bool)get_user_meta($vendor,'_disable_vendor',true);
+          $published=(int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type='product' AND post_author=%d AND post_status='publish'",$vendor));
+          $report=['vendor_id'=>$vendor,'disabled'=>$disabled,'supplier_active'=>$active,'products'=>count($ids),'published'=>$published,'invalid'=>$bad,'visible_or_purchasable'=>$public];
+          echo 'ENTRESETAS_DISABLED_VERIFY='.wp_json_encode($report).PHP_EOL;
+          if (!$disabled || $active!==0 || $published || $bad || $public) exit(42);
+          PHP
+          php -l /tmp/disable-entresetas.php
+          REMOTE="/tmp/disable-entresetas-$GITHUB_RUN_ID.php"
+          sshpass -e scp $SCP /tmp/disable-entresetas.php "$STAGING_USER@$STAGING_HOST:$REMOTE"
           trap 'sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
           remote_wp() {
             phase="$1"
@@ -78,17 +110,16 @@ jobs:
               php_bin=\$(command -v php || true)
               [ -n \"\$php_bin\" ] || php_bin=\$(find /opt/plesk/php -maxdepth 3 -type f -path '*/bin/php' 2>/dev/null | sort -Vr | head -n1)
               wp_bin=\$(command -v wp)
-              EN_LAUNCH_PHASE='$phase' \"\$php_bin\" -d memory_limit=1536M \"\$wp_bin\" eval-file '$REMOTE' --path='$PROD_PATH' --allow-root
+              EN_DISABLE_PHASE='$phase' \"\$php_bin\" -d memory_limit=1536M \"\$wp_bin\" eval-file '$REMOTE' --path='$PROD_PATH' --allow-root
             "
           }
-          remote_wp apply | tee /tmp/entresetas-launch.txt
-          remote_wp verify | tee -a /tmp/entresetas-launch.txt
-          grep -q '^ENTRESETAS_LAUNCH_VERIFIED=' /tmp/entresetas-launch.txt
-      - name: Save proof of publication
+          remote_wp apply | tee /tmp/entresetas-disable.txt
+          remote_wp verify | tee -a /tmp/entresetas-disable.txt
+          grep -q '^ENTRESETAS_DISABLED_VERIFY=' /tmp/entresetas-disable.txt
+      - name: Save verification
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: entre-setas-live-product-and-logo-verification
-          path: /tmp/entresetas-launch.txt
+          name: entresetas-disable-verification
+          path: /tmp/entresetas-disable.txt
           retention-days: 20
-          if-no-files-found: warn
