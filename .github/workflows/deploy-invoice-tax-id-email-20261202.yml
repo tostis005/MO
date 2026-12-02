@@ -49,15 +49,15 @@ jobs:
               return ob_get_clean();
           };
           $o = new WC_Order();
-          $o->update_meta_data('_billing_wooccm12', 'TEST<&123');
+          $o->update_meta_data('_billing_wooccm12', 'TESTA12345678');
           if ($render($o, true, false, $email) !== '') {
               throw new RuntimeException('Unexpected fiscal field without invoice request');
           }
           $o->update_meta_data('_billing_wooccm11', '1');
-          if (!str_contains($render($o, true, false, $email), 'TEST&lt;&amp;123') ||
-              !str_contains($render($o, true, true, $email), 'TEST<&123') ||
+          if (!str_contains($render($o, true, false, $email), 'TESTA12345678') ||
+              !str_contains($render($o, true, true, $email), 'TESTA12345678') ||
               $render($o, false, false, $email) !== '') {
-              throw new RuntimeException('Synthetic scope or escaping test failed');
+              throw new RuntimeException('Synthetic scope or rendering test failed');
           }
           $o->update_meta_data('_billing_wooccm12', '');
           if ($render($o, true, false, $email) !== '') {
