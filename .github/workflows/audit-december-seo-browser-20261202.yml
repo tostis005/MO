@@ -1,0 +1,109 @@
+name: Final December SEO browser verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/audit-december-seo-browser-20261202.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify real browser rendering of agreed pages without site writes
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          npm install --no-save --no-audit --no-fund playwright-core@1.56.1 >/dev/null
+          export CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -n "$CHROME"
+          mkdir -p /tmp/dec02-browser
+          node <<'JS'
+          const { chromium } = require('playwright-core');
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs');
+          const base='https://www.elmercadodeorigen.com';
+          const paths=[
+            ['/tomahawk-que-corte-es-como-cocinarlo-casa/','tomahawk'],
+            ['/en/how-much-protein-in-beef/','beef','[data-emdo-dec02-ounces="1"]'],
+            ['/en/olive-oil-calories-tablespoon-100g/','oil'],
+            ['/sobrasada-iberica-que-es-como-se-elabora-que-mirar-al-comprarla/','sobrasada'],
+            ['/cuantos-sobres-salen-jamon-iberico-rendimiento-real-pieza/','jamon-sobres','[data-emdo-dec02-links="1"]'],
+            ['/como-empezar-jamon-pezuna-arriba-o-abajo/','jamon-empezar','[data-emdo-dec02-links="1"]'],
+            ['/tipos-lentejas-pardina-castellana-beluga-roja-diferencias/','lentejas','[data-emdo-dec02-links="1"]'],
+            ['/por-que-aceite-hace-espuma-al-freir-causas-cuando-preocuparse/','espuma'],
+            ['/categoria-producto/jamones-paletas/','categoria-jamones'],
+            ['/categoria-producto/aceites/','categoria-aceites']
+          ];
+          const desc='Olive oil has about 120 calories per tablespoon and 884 per 100 g. Compare serving sizes and learn why all oils are energy-dense.';
+          (async()=>{
+            const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true,args:['--no-sandbox']});
+            const results=[];
+            const links=new Set();
+            try {
+              await Promise.all([
+                ['desktop',{width:1440,height:900}],
+                ['mobile',{width:390,height:844}]
+              ].map(async ([device,viewport])=>{
+                const ctx=await browser.newContext({viewport,isMobile:device==='mobile',hasTouch:device==='mobile',deviceScaleFactor:1});
+                try {
+                  for(const [path,name,marker] of paths){
+                    const page=await ctx.newPage();
+                    const result={device,path,pass:false};
+                    try{
+                      const response=await page.goto(base+path,{waitUntil:'domcontentloaded',timeout:50000});
+                      assert.equal(response.status(),200);
+                      assert.equal(new URL(page.url()).pathname,path);
+                      const h1=page.locator('h1'); await h1.first().waitFor({state:'visible',timeout:10000}); assert.equal(await h1.count(),1);
+                      assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),base+path);
+                      assert.equal(await page.locator('meta[name=description]').count(),1);
+                      if(name==='oil') assert.equal(await page.locator('meta[name=description]').getAttribute('content'),desc);
+                      let target=h1;
+                      if(marker){
+                        target=page.locator(marker); assert.equal(await target.count(),1); await target.scrollIntoViewIfNeeded(); assert(await target.isVisible());
+                        if(name==='beef') assert.match(await target.innerText(),/3 oz.*4 oz/s);
+                        else {
+                          const hrefs=await target.locator('a[href]').evaluateAll(as=>as.map(a=>a.href));
+                          assert(hrefs.length>0); for(const href of hrefs){assert.equal(new URL(href).origin,base); links.add(href);}
+                        }
+                      }
+                      await target.scrollIntoViewIfNeeded();
+                      result.layout=await target.evaluate(el=>{
+                        const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+                        return {width:r.width,height:r.height,left:r.left,right:r.right,viewport:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,display:s.display,visibility:s.visibility};
+                      });
+                      assert(result.layout.width>0 && result.layout.height>0);
+                      assert(result.layout.left>=-2 && result.layout.right<=result.layout.viewport+2,'Target extends beyond viewport');
+                      await page.screenshot({path:'/tmp/dec02-browser/'+device+'-'+name+'.png',timeout:12000,animations:'disabled'});
+                      result.pass=true;
+                    }catch(e){result.error=String(e);await page.screenshot({path:'/tmp/dec02-browser/'+device+'-'+name+'-error.png',timeout:5000}).catch(()=>{});}
+                    finally{results.push(result);console.log('DEC02_BROWSER '+JSON.stringify(result));await page.close();}
+                  }
+                }finally{await ctx.close();}
+              }));
+              const ctx=await browser.newContext();
+              for(const url of links){
+                try{
+                  const r=await ctx.request.get(url,{timeout:25000,maxRedirects:5});
+                  const pass=r.status()===200 && new URL(r.url()).origin===base && new URL(r.url()).pathname.includes('/producto/');
+                  results.push({link:url,status:r.status(),final:r.url(),pass});
+                  console.log('DEC02_LINK '+JSON.stringify(results[results.length-1]));
+                }catch(e){results.push({link:url,error:String(e),pass:false});}
+              }
+              await ctx.close();
+            }finally{await browser.close();}
+            fs.writeFileSync('/tmp/dec02-browser/results.json',JSON.stringify(results,null,2));
+            console.log('DEC02_BROWSER_SUMMARY '+results.filter(r=>r.pass).length+'/'+results.length);
+            if(!results.every(r=>r.pass)) process.exitCode=1;
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
+      - name: Archive browser screenshots and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: december-seo-browser-verification
+          path: /tmp/dec02-browser/
+          retention-days: 30
