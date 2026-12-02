@@ -18,11 +18,18 @@ Alcance autorizado: máximo 10 URLs, sin cambios globales, sin modificación de 
 ## Lista de trabajo
 
 - [ ] Revisar y optimizar 4 artículos con bajo CTR: Tomahawk ya tiene el título propuesto y comparativa; aceite EN ya tiene tabla y respuesta inicial; sobrasada ya enlaza directamente al producto. Mantener si no existe mejora demostrada. Proteína EN no accesible en primera consulta; no cambiar a ciegas.
-- [ ] Mejorar enlaces comerciales de 4 artículos: dos guías de jamón y tipos de lentejas, enlaces contextuales solo si no existen en el cuerpo; espuma del aceite ya muestra referencias 26/27 y categoría, mantener hasta comprobar referencias nuevas.
-- [ ] Revisar categorías jamones y aceites: aceites muestra campaña 26/27 en catálogo; snapshot anterior muestra descripción antigua, verificar HTML actual antes de editar.
+- [x] Revisar enlaces comerciales de 4 artículos: tres guías con enlaces contextuales publicados y comprobados en producción; espuma del aceite ya muestra referencias 26/27 y se conserva.
+- [x] Revisar categorías jamones y aceites: /categoria-producto/jamones-paletas/ tiene filtros, nueve enlaces comerciales y 23 productos visibles en muestra; /categoria-producto/aceites/ presenta campaña 26/27 y sus tres formatos. Conservar las dos categorías.
 - [ ] Comprobar optimizaciones anteriores: revisado historial GitHub y baseline del 25/10, pendiente validación completa.
 - [ ] Verificar títulos, H1, enlaces y renderizado en producción.
-- [ ] Guardar copia de los contenidos modificados.
+- [x] Preservar contenidos anteriores: no se ha editado post_content ni metadatos almacenados; módulo MU independiente, retirarlo revierte la intervención. Baseline HTML de título, description, canonical y H1 comprobada antes/después.
 - [x] Documentar planificación y estadísticas iniciales en GitHub. Actualizar el estado tras verificar cada intervención.
 
 No hay todavía confirmación de publicación de cambios de esta jornada. Comparar ventanas equivalentes de 28 días en enero; no inferir causalidad de exportaciones acumuladas.
+
+## Iteración 2 — confirmación de producción
+
+- GitHub Actions [46838522914](https://github.com/tostis005/MO/actions/runs/46838522914), job 143312864434: success, DEC02_EDITORIAL_DEPLOY_VERIFIED. Antes y después: 3 rutas objetivo y guía de garbanzos de control (sin módulo); metadatos y H1 idénticos, un único módulo en cada objetivo. El plugin solo añade enlaces a productos publicados, visibles, con stock y no repetidos en el contenido.
+- Tomahawk y aceite EN revisados en HTML público: respuesta inicial y tablas presentes. Sobrasada conserva contenido y enlaces existentes. Proteína EN: el acceso web al artículo no ha funcionado; pendiente auditoría desde CI, no editar a ciegas.
+- Aceites muestra actualmente tres referencias de cosecha 26/27 de 1957; jamones y paletas incluye filtros y enlaces por tipo/formato. Sin cambios en categorías.
+- Auditoría HTML de las tres guías y control terminada; pendiente revisar las demás URLs y comprobación visual real móvil/escritorio. No se ha demostrado un incremento de tráfico por este despliegue.
