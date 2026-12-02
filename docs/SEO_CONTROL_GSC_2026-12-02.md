@@ -21,7 +21,7 @@ Alcance autorizado: máximo 10 URLs, sin cambios globales, sin modificación de 
 - [x] Revisar enlaces comerciales de 4 artículos: tres guías con enlaces contextuales publicados y comprobados en producción; espuma del aceite ya muestra referencias 26/27 y se conserva.
 - [x] Revisar categorías jamones y aceites: /categoria-producto/jamones-paletas/ tiene filtros, nueve enlaces comerciales y 23 productos visibles en muestra; /categoria-producto/aceites/ presenta campaña 26/27 y sus tres formatos. Conservar las dos categorías.
 - [x] Comprobar optimizaciones anteriores: revisado historial GitHub, baseline del 25/10 y HTML de las diez rutas acordadas y una guía de control. No atribuir crecimiento a los cambios sin comparación de ventanas equivalentes.
-- [ ] Verificar títulos, H1, enlaces y renderizado en producción: 22/22 comprobaciones HTML y verificación del despliegue EN satisfactorias; pendiente cierre de auditoría real en navegador.
+- [ ] Verificar títulos, H1, enlaces y renderizado en producción: 22/22 comprobaciones HTML y verificación del despliegue EN satisfactorias; auditoría real: 16/16 pruebas de artículos y 3/3 destinos superados; 4 incidencias de visibilidad de H1 en dos categorías no modificadas. Pendiente diagnóstico de catálogo, sin editar plantillas.
 - [x] Preservar contenidos anteriores: no se ha editado post_content ni metadatos almacenados; módulo MU independiente, retirarlo revierte la intervención. Baseline HTML de título, description, canonical y H1 comprobada antes/después.
 - [x] Documentar planificación y estadísticas iniciales en GitHub. Actualizar el estado tras verificar cada intervención.
 
@@ -47,3 +47,9 @@ Cinco páginas modificadas y verificadas en producción: tres guías comerciales
 - [46842494002](https://github.com/tostis005/MO/actions/runs/46842494002), job 143326360855: success. Prueba de fixture EN_REFINEMENTS_FIXTURE_OK; 10 comprobaciones antes y 10 después, desktop y mobile; DEC02_EN_DEPLOY_VERIFIED. Equivalencias 3 y 4 oz presentes una sola vez; description de aceite corregida; títulos, H1, canonical, tablas y módulos anteriores preservados. No se modificaron las traducciones ni los datos almacenados.
 - Alcance final de cambios: cinco de las diez URLs autorizadas; cinco conservadas. Ningún cambio global. No realizar nuevas intervenciones SEO en diciembre salvo errores confirmados de estos cambios.
 - Auditoría real Chromium móvil/escritorio preparada en .github/workflows/audit-december-seo-browser-20261202.yml, solo lectura; incluye medidas de layout, enlaces nuevos y capturas de las diez URLs. Pendiente resultado. Las capturas no se han inspeccionado manualmente.
+
+
+## Iteración 5 — auditoría de navegador
+
+- [46854721194](https://github.com/tostis005/MO/actions/runs/46854721194), job 143368193076: 19/23 pruebas superadas. Los ocho artículos pasan en las dos resoluciones (16/16); los tres destinos comerciales responden HTTP 200 sin redirección (3/3). Los contenidos nuevos se muestran dentro del viewport. Las dos categorías no modificadas tienen H1 único pero oculto en ambas resoluciones; cuatro fallos de la prueba de visibilidad. No atribuirlo al despliegue ni corregir CSS/plantilla global en esta jornada. Capturas archivadas, no inspeccionadas manualmente.
+- Auditoría adicional de solo lectura de las dos categorías: diagnosticar estilos de H1 y verificar productos visibles, sin cambios en producción. Mantener la incidencia explícita aunque el catálogo sea utilizable.
