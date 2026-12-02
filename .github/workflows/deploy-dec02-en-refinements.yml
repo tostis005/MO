@@ -1,0 +1,122 @@
+name: Deploy December English refinements
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-dec02-en-refinements.yml'
+      - 'mu-plugins/emdo-dec02-en-refinements.php'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-english-dec02
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      STAGING_HOST: ${{ secrets.STAGING_HOST }}
+      STAGING_PORT: ${{ secrets.STAGING_PORT }}
+      STAGING_USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and public baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l mu-plugins/emdo-dec02-en-refinements.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass python3-bs4 >/dev/null
+          php <<'PHP'
+          <?php
+          define('ABSPATH',__DIR__);
+          function is_admin(){return false;}
+          function esc_attr($v){return htmlspecialchars($v,ENT_QUOTES,'UTF-8');}
+          require 'mu-plugins/emdo-dec02-en-refinements.php';
+          $old='Olive oil provides about 884 kcal per 100 g and around 120 kcal per tablespoon. We explain why all oils are energy-dense, how to estimate portions and why';
+          $h='<html><head><meta name="description" content="'.$old.'"></head><body><p>A 150 g raw serving therefore provides roughly 30 g.</p></body></html>';
+          $oil=emdo_dec02_en_refine($h,'/en/olive-oil-calories-tablespoon-100g/');
+          $beef=emdo_dec02_en_refine($h,'/en/how-much-protein-in-beef/');
+          if (!str_contains($oil,'120 calories per tablespoon') || substr_count($beef,'data-emdo-dec02-ounces')!==1 || emdo_dec02_en_refine($beef,'/en/how-much-protein-in-beef/')!==$beef || emdo_dec02_en_refine($h,'/other/')!==$h) exit(1);
+          echo "EN_REFINEMENTS_FIXTURE_OK\n";
+          PHP
+          cat > /tmp/dec02-verify.py <<'PY'
+          import sys, json, urllib.request, time
+          from bs4 import BeautifulSoup
+          from urllib.parse import urlparse
+          host='https://www.elmercadodeorigen.com'
+          beef='/en/how-much-protein-in-beef/'
+          oil='/en/olive-oil-calories-tablespoon-100g/'
+          old='Olive oil provides about 884 kcal per 100 g and around 120 kcal per tablespoon. We explain why all oils are energy-dense, how to estimate portions and why'
+          new='Olive oil has about 120 calories per tablespoon and 884 per 100 g. Compare serving sizes and learn why all oils are energy-dense.'
+          paths=[beef,oil,'/tomahawk-que-corte-es-como-cocinarlo-casa/','/garbanzos-tiempo-remojo-cuanto-tardan-cocerse/','/cuantos-sobres-salen-jamon-iberico-rendimiento-real-pieza/']
+          mode=sys.argv[1]
+          state={}
+          for path in paths:
+            for device in ('desktop','mobile'):
+              agent='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1' if device=='mobile' else 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+              req=urllib.request.Request(host+path+'?emdo_dec02_en_qa='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':agent})
+              with urllib.request.urlopen(req,timeout=50) as r:
+                assert r.status==200 and urlparse(r.geturl()).path==path,path
+                s=BeautifulSoup(r.read(),'html.parser')
+              can=s.select('link[rel=canonical]'); desc=s.select('meta[name=description]'); headings=s.select('h1')
+              assert len(can)==len(desc)==len(headings)==len(s.select('title'))==1,(path,'SEO structure')
+              assert can[0].get('href','')==host+path,(path,'canonical')
+              actual=desc[0].get('content','')
+              markers=s.select('[data-emdo-dec02-ounces="1"]')
+              assert len(markers)==(1 if mode=='after' and path==beef else 0),(path,'ounces')
+              if markers: assert '3 oz (about 85 g)' in markers[0].get_text(' ',strip=True) and '4 oz (about 113 g)' in markers[0].get_text(' ',strip=True)
+              if path==oil: assert actual==(new if mode=='after' else old),(path,'description',actual)
+              if path==beef: assert 'A 150 g raw serving therefore provides roughly' in s.get_text(' ',strip=True),(path,'original paragraph')
+              assert len(s.select('[data-emdo-dec02-links="1"]'))==(1 if path==paths[-1] else 0),(path,'previous release')
+              state[path+device]=[s.title.get_text(strip=True),old if path==oil else actual,can[0].get('href'),headings[0].get_text(strip=True),[m.get('content') for m in s.select('meta[name=robots]')],len(s.select('table'))]
+              print(mode,path,device,'OK')
+          if mode=='before':
+            with open('/tmp/dec02-baseline.json','w') as f: json.dump(state,f)
+          else:
+            with open('/tmp/dec02-baseline.json') as f: assert state==json.load(f),'Unintended SEO or table changes'
+          PY
+          /usr/bin/python3 /tmp/dec02-verify.py before
+      - name: Deploy new isolated module with automatic rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -n "$STAGING_HOST" && test -n "$STAGING_USER" && test -n "$SSHPASS"
+          PORT="${STAGING_PORT:-22}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$PORT" -H "$STAGING_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          SSH="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -p $PORT"
+          SCP="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -P $PORT"
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          DEST="$ROOT/wp-content/mu-plugins/emdo-dec02-en-refinements.php"
+          TMP="/tmp/emdo-dec02-${GITHUB_RUN_ID}.php"
+          EXPECTED="$(sha256sum mu-plugins/emdo-dec02-en-refinements.php | cut -d' ' -f1)"
+          INSTALLED=0
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            if [ "$rc" -ne 0 ] && [ "$INSTALLED" = 1 ]; then
+              sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "test -f '$DEST' && test \"\$(sha256sum '$DEST' | cut -d' ' -f1)\" = '$EXPECTED' && rm -f '$DEST'" || echo "::error::Rollback failed; inspect exact module"
+              echo 'Rollback attempted for newly installed module only'
+            fi
+            sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f '$TMP'" || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          sshpass -e scp $SCP mu-plugins/emdo-dec02-en-refinements.php "$STAGING_USER@$STAGING_HOST:$TMP"
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "set -eu
+            test -f '$ROOT/wp-config.php'
+            test -d '$ROOT/wp-content/mu-plugins'
+            test ! -e '$DEST'
+            WP=\$(command -v wp)
+            SITE=\$(/opt/plesk/php/8.2/bin/php \"\$WP\" option get siteurl --path='$ROOT' --skip-plugins --skip-themes --allow-root)
+            case \"\$SITE\" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 9;; esac
+            /opt/plesk/php/8.2/bin/php -l '$TMP' >/dev/null
+            test \"\$(sha256sum '$TMP' | cut -d' ' -f1)\" = '$EXPECTED'
+            install -m 0644 '$TMP' '$DEST'"
+          INSTALLED=1
+          /usr/bin/python3 /tmp/dec02-verify.py after
+          echo 'DEC02_EN_DEPLOY_VERIFIED'
