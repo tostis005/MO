@@ -1,0 +1,113 @@
+name: Deploy December scoped editorial links
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-editorial-links-20261202.yml'
+      - 'mu-plugins/emdo-editorial-links-20261202.php'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-editorial-dec02
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      STAGING_HOST: ${{ secrets.STAGING_HOST }}
+      STAGING_PORT: ${{ secrets.STAGING_PORT }}
+      STAGING_USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and public baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          php -l mu-plugins/emdo-editorial-links-20261202.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass python3-bs4 >/dev/null
+          cat > /tmp/dec02-verify.py <<'PY'
+          import sys, json, urllib.request, time
+          from bs4 import BeautifulSoup
+          from urllib.parse import urlparse
+          host='https://www.elmercadodeorigen.com'
+          targets={
+            '/cuantos-sobres-salen-jamon-iberico-rendimiento-real-pieza/':['jamon-de-bellota-100-iberico','jamon-cebo-de-campo-iberico-50-montjam'],
+            '/como-empezar-jamon-pezuna-arriba-o-abajo/':['jamon-de-bellota-100-iberico','jamon-cebo-de-campo-iberico-50-montjam'],
+            '/tipos-lentejas-pardina-castellana-beluga-roja-diferencias/':['lenteja-pardina'],
+            '/garbanzos-tiempo-remojo-cuanto-tardan-cocerse/':[]
+          }
+          mode=sys.argv[1]
+          def read(path):
+              request=urllib.request.Request(host+path+'?emdo_dec02_qa='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'Mozilla/5.0 EMDO-SEO-QA'})
+              with urllib.request.urlopen(request,timeout=50) as r:
+                  assert r.status==200 and urlparse(r.geturl()).path==path, path
+                  return BeautifulSoup(r.read(),'html.parser')
+          state={}
+          for path,links in targets.items():
+              s=read(path)
+              canonical=s.select('link[rel=canonical]')
+              descriptions=s.select('meta[name=description]')
+              headings=s.select('h1')
+              assert len(canonical)==len(descriptions)==len(headings)==1 and s.title, (path,'existing SEO error')
+              assert canonical[0].get('href','').rstrip('/')==(host+path).rstrip('/'), (path,'canonical')
+              state[path]=[s.title.get_text(strip=True),descriptions[0].get('content'),canonical[0].get('href'),headings[0].get_text(strip=True)]
+              modules=s.select('[data-emdo-dec02-links="1"]')
+              if mode=='before': assert not modules, (path,'already deployed; no write')
+              else:
+                  if not links: assert not modules,(path,'out of scope')
+                  else:
+                      assert len(modules)==1,(path,'new link not verified; revert')
+                      actual=[urlparse(a['href']).path for a in modules[0].select('a[href]')]
+                      assert actual and all(any(p.rstrip('/').endswith('/'+slug) for slug in links) for p in actual),(path,actual)
+              print(mode,path,'OK')
+          if mode=='before':
+              with open('/tmp/dec02-baseline.json','w') as f: json.dump(state,f)
+          else:
+              with open('/tmp/dec02-baseline.json') as f: assert state==json.load(f),'SEO metadata changed'
+          PY
+          /usr/bin/python3 /tmp/dec02-verify.py before
+      - name: Deploy new isolated module with automatic rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -n "$STAGING_HOST" && test -n "$STAGING_USER" && test -n "$SSHPASS"
+          PORT="${STAGING_PORT:-22}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$PORT" -H "$STAGING_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          SSH="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -p $PORT"
+          SCP="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -P $PORT"
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          DEST="$ROOT/wp-content/mu-plugins/emdo-editorial-links-20261202.php"
+          TMP="/tmp/emdo-dec02-${GITHUB_RUN_ID}.php"
+          EXPECTED="$(sha256sum mu-plugins/emdo-editorial-links-20261202.php | cut -d' ' -f1)"
+          INSTALLED=0
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            if [ "$rc" -ne 0 ] && [ "$INSTALLED" = 1 ]; then
+              sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "test -f '$DEST' && test \"\$(sha256sum '$DEST' | cut -d' ' -f1)\" = '$EXPECTED' && rm -f '$DEST'" || echo "::error::Rollback failed; inspect exact module"
+              echo 'Rollback attempted for newly installed module only'
+            fi
+            sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f '$TMP'" || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          sshpass -e scp $SCP mu-plugins/emdo-editorial-links-20261202.php "$STAGING_USER@$STAGING_HOST:$TMP"
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "set -eu
+            test -f '$ROOT/wp-config.php'
+            test -d '$ROOT/wp-content/mu-plugins'
+            test ! -e '$DEST'
+            WP=\$(command -v wp)
+            SITE=\$(/opt/plesk/php/8.2/bin/php \"\$WP\" option get siteurl --path='$ROOT' --skip-plugins --skip-themes --allow-root)
+            case \"\$SITE\" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 9;; esac
+            /opt/plesk/php/8.2/bin/php -l '$TMP' >/dev/null
+            test \"\$(sha256sum '$TMP' | cut -d' ' -f1)\" = '$EXPECTED'
+            install -m 0644 '$TMP' '$DEST'"
+          INSTALLED=1
+          /usr/bin/python3 /tmp/dec02-verify.py after
+          echo 'DEC02_EDITORIAL_DEPLOY_VERIFIED'
