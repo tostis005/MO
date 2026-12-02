@@ -1,0 +1,79 @@
+name: Audit December SEO intervention read only
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/audit-december-seo-20261202.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - name: Inspect ten agreed routes and one unchanged control
+        shell: bash
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import concurrent.futures, urllib.request, urllib.parse, re, json, time
+          from html.parser import HTMLParser
+          paths=[
+            '/tomahawk-que-corte-es-como-cocinarlo-casa/',
+            '/en/how-much-protein-in-beef/',
+            '/en/olive-oil-calories-tablespoon-100g/',
+            '/sobrasada-iberica-que-es-como-se-elabora-que-mirar-al-comprarla/',
+            '/cuantos-sobres-salen-jamon-iberico-rendimiento-real-pieza/',
+            '/como-empezar-jamon-pezuna-arriba-o-abajo/',
+            '/tipos-lentejas-pardina-castellana-beluga-roja-diferencias/',
+            '/por-que-aceite-hace-espuma-al-freir-causas-cuando-preocuparse/',
+            '/categoria-producto/jamones-paletas/',
+            '/categoria-producto/aceites/',
+            '/garbanzos-tiempo-remojo-cuanto-tardan-cocerse/'
+          ]
+          base='https://www.elmercadodeorigen.com'
+          class Page(HTMLParser):
+            def __init__(self):
+              super().__init__(convert_charrefs=True)
+              self.title=[]; self.h1=[]; self.meta=[]; self.canon=[]; self.robots=[]; self.modules=0; self.tables=0; self.text=[]; self.hrefs=[]; self.in_title=False; self.in_h1=False; self.skip=0
+            def handle_starttag(self,tag,attrs):
+              a=dict(attrs)
+              if tag=='title': self.in_title=True; self.title.append('')
+              if tag=='h1': self.in_h1=True; self.h1.append('')
+              if tag in ('script','style'): self.skip+=1
+              if tag=='meta' and a.get('name','').lower()=='description': self.meta.append(a.get('content',''))
+              if tag=='meta' and a.get('name','').lower()=='robots': self.robots.append(a.get('content',''))
+              if tag=='link' and 'canonical' in a.get('rel','').split(): self.canon.append(a.get('href',''))
+              if 'data-emdo-dec02-links' in a: self.modules+=1
+              if tag=='table': self.tables+=1
+              if tag=='a' and 'href' in a: self.hrefs.append(a['href'])
+            def handle_endtag(self,tag):
+              if tag=='title': self.in_title=False
+              if tag=='h1': self.in_h1=False
+              if tag in ('script','style'): self.skip=max(0,self.skip-1)
+            def handle_data(self,data):
+              if self.in_title: self.title[-1]+=data
+              if self.in_h1: self.h1[-1]+=data
+              if not self.skip: self.text.append(data.strip())
+          def audit(task):
+            path,device=task
+            agent='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1' if device=='mobile' else 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+            try:
+              request=urllib.request.Request(base+path+'?emdo_dec02_audit='+str(time.time_ns()),headers={'User-Agent':agent,'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(request,timeout=35) as response:
+                p=Page(); p.feed(response.read().decode('utf-8','replace'))
+                result={'path':path,'device':device,'status':response.status,'final':response.geturl(),'title':p.title,'h1':p.h1,'description':p.meta,'canonical':p.canon,'robots':p.robots,'modules':p.modules,'tables':p.tables}
+                result['pass']=response.status==200 and urllib.parse.urlparse(response.geturl()).path==path and len(p.title)==len(p.h1)==len(p.meta)==len(p.canon)==1 and bool(p.meta[0].strip()) and p.canon[0].rstrip('/')==(base+path).rstrip('/') and not any('noindex' in x.lower() for x in p.robots) and p.modules==(1 if path in paths[4:7] else 0)
+                if path==paths[1]:
+                  txt=' '.join(p.text)
+                  result['ounces_present']=bool(re.search(r'\b(?:ounces?|oz)\b',txt,re.I))
+                  result['protein_excerpt']=re.findall(r'[^.?!]{0,90}\b(?:ounces?|oz|100 g|serving)\b[^.?!]{0,130}',txt,re.I)[:12]
+                return result
+            except Exception as exc:
+              return {'path':path,'device':device,'pass':False,'error':str(exc)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            results=list(pool.map(audit,[(p,d) for p in paths for d in ('desktop','mobile')]))
+          for item in results: print('DEC02_AUDIT '+json.dumps(item,ensure_ascii=False))
+          print('DEC02_AUDIT_SUMMARY',sum(bool(r['pass']) for r in results),'/',len(results))
+          if not all(r['pass'] for r in results): raise SystemExit(1)
+          PY
