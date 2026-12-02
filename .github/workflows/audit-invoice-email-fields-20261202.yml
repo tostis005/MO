@@ -1,0 +1,59 @@
+name: Audit checkout invoice email fields (read only)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-invoice-email-fields-20261202.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Inspect field configuration and order metadata keys only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          ssh-keyscan -T 15 -p "$port" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -p "$port" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          test -f "$root/wp-config.php"
+          /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval '
+            $match = "/(?:factur|invoice|(?:^|[^a-z])(?:cif|nif|vat)(?:[^a-z]|$)|tax.?id|tax.?number)/i";
+            if (!function_exists("wc_get_orders")) { exit(2); }
+            foreach (WC()->checkout()->get_checkout_fields() as $section => $fields) {
+              foreach ($fields as $key => $field) {
+                if (preg_match($match, $key . " " . ($field["label"] ?? ""))) {
+                  echo "FIELD " . sanitize_key($section) . " " . sanitize_key($key) . " " . sanitize_key($field["type"] ?? "") . PHP_EOL;
+                }
+              }
+            }
+            $counts = array();
+            foreach (wc_get_orders(array("limit"=>100,"orderby"=>"date","order"=>"DESC","type"=>"shop_order")) as $order) {
+              foreach ($order->get_meta_data() as $meta) {
+                $data = $meta->get_data();
+                $key = $data["key"];
+                if (preg_match($match, $key) && preg_match("/^[a-zA-Z0-9_-]{1,100}$/", $key)) {
+                  if (!isset($counts[$key])) $counts[$key] = array("present"=>0,"nonempty"=>0);
+                  $counts[$key]["present"]++;
+                  if (is_scalar($data["value"]) && trim((string)$data["value"]) !== "") $counts[$key]["nonempty"]++;
+                }
+              }
+            }
+            echo "META_KEY_COUNTS " . wp_json_encode($counts) . PHP_EOL;
+            echo "AUDIT_COMPLETE_NO_CUSTOMER_VALUES" . PHP_EOL;
+          ' --path="$root" --allow-root
+          REMOTE
