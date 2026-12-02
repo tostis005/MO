@@ -1,0 +1,148 @@
+name: Deploy and test CIF/NIF in internal new-order email
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-invoice-tax-id-email-20261202.yml'
+      - 'mu-plugins/emdo-invoice-tax-id-email-20261202.php'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-invoice-tax-id-email-20261202
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate PHP and test email rendering before deployment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SOURCE='mu-plugins/emdo-invoice-tax-id-email-20261202.php'
+          php -l "$SOURCE"
+          cat > /tmp/emdo-invoice-email-test.php <<'PHP'
+          <?php
+          // No mail dispatch, database changes or customer data in output.
+          $plugin = getenv('EMDO_INVOICE_TEST_PLUGIN');
+          $mode = getenv('EMDO_INVOICE_TEST_MODE');
+          if ($plugin && !function_exists('emdo_invoice_email_tax_id_20261202')) {
+              require_once $plugin;
+          }
+          if (!function_exists('emdo_invoice_email_tax_id_20261202') || !function_exists('wc_get_orders')) {
+              throw new RuntimeException('Plugin or WooCommerce unavailable');
+          }
+          $email = WC()->mailer()->get_emails()['WC_Email_New_Order'] ?? null;
+          if (!$email instanceof WC_Email || $email->id !== 'new_order') {
+              throw new RuntimeException('New order email unavailable');
+          }
+          $render = static function($order, $admin, $plain, $mail) {
+              ob_start();
+              emdo_invoice_email_render_tax_id_20261202($order, $admin, $plain, $mail);
+              return ob_get_clean();
+          };
+          $o = new WC_Order();
+          $o->update_meta_data('_billing_wooccm12', 'TEST<&123');
+          if ($render($o, true, false, $email) !== '') {
+              throw new RuntimeException('Unexpected fiscal field without invoice request');
+          }
+          $o->update_meta_data('_billing_wooccm11', '1');
+          if (!str_contains($render($o, true, false, $email), 'TEST&lt;&amp;123') ||
+              !str_contains($render($o, true, true, $email), 'TEST<&123') ||
+              $render($o, false, false, $email) !== '') {
+              throw new RuntimeException('Synthetic scope or escaping test failed');
+          }
+          $o->update_meta_data('_billing_wooccm12', '');
+          if ($render($o, true, false, $email) !== '') {
+              throw new RuntimeException('Empty CIF was displayed');
+          }
+          $counts = array();
+          $sample = null;
+          foreach (wc_get_orders(array('limit'=>200,'orderby'=>'date','order'=>'DESC','type'=>'shop_order')) as $order) {
+              foreach (array('_billing_wooccm11','billing_wooccm11','_billing_wooccm12','billing_wooccm12','billing_nif','billing_vat') as $k) {
+                  $v = $order->get_meta($k,true);
+                  if (is_scalar($v) && trim((string)$v) !== '') {
+                      $counts[$k] = ($counts[$k] ?? 0) + 1;
+                  }
+              }
+              if ($sample === null && emdo_invoice_email_tax_id_20261202($order) !== '') {
+                  $sample = $order;
+              }
+          }
+          echo 'META_NONEMPTY_COUNTS ' . wp_json_encode($counts) . PHP_EOL;
+          if (!$sample) {
+              throw new RuntimeException('No matching live invoice order; no deployment authorized');
+          }
+          $tax = emdo_invoice_email_tax_id_20261202($sample);
+          $email->object = $sample;
+          $hook = 'woocommerce_email_order_meta';
+          $callback = 'emdo_invoice_email_render_tax_id_20261202';
+          $plain_text = static fn($html) => html_entity_decode(wp_strip_all_tags($html), ENT_QUOTES, 'UTF-8');
+          if ($mode === 'preflight') {
+              remove_action($hook, $callback, 30);
+              $before_html = $plain_text($email->get_content_html());
+              $before_plain = $email->get_content_plain();
+              if (str_contains($before_html, $tax) || str_contains($before_plain, $tax)) {
+                  throw new RuntimeException('CIF already appears in a native email format; avoid duplicate deployment');
+              }
+              add_action($hook, $callback, 30, 4);
+              echo 'BASELINE_MISSING_CIF_CONFIRMED' . PHP_EOL;
+          }
+          $after_html = $plain_text($email->get_content_html());
+          $after_plain = $email->get_content_plain();
+          if (!str_contains($after_html, 'CIF/NIF: ' . $tax) ||
+              !str_contains($after_plain, 'CIF/NIF: ' . $tax) ||
+              substr_count($after_html, 'CIF/NIF: ' . $tax) !== 1 ||
+              substr_count($after_plain, 'CIF/NIF: ' . $tax) !== 1) {
+              throw new RuntimeException('Full email rendering test failed');
+          }
+          echo 'LIVE_ORDER_HTML_AND_PLAIN_CIF_RENDER_OK_NO_MAIL_SENT' . PHP_EOL;
+          PHP
+          php -l /tmp/emdo-invoice-email-test.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}"
+          p="${PORT:-22}"
+          [[ "$p" =~ ^[0-9]{1,5}$ ]]
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$p" -H "$HOST" > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          SSH="-o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -p $p"
+          SCP="-o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -P $p"
+          base="/tmp/emdo-invoice-${GITHUB_RUN_ID}"
+          sshpass -e scp $SCP "$SOURCE" "$USER@$HOST:$base-plugin.php"
+          sshpass -e scp $SCP /tmp/emdo-invoice-email-test.php "$USER@$HOST:$base-test.php"
+          trap 'sshpass -e ssh $SSH "$USER@$HOST" "rm -f -- $base-plugin.php $base-test.php" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh $SSH "$USER@$HOST" "sh -s -- '$base'" <<'REMOTE'
+          set -eu
+          base="$1"
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          dest="$root/wp-content/mu-plugins/emdo-invoice-tax-id-email-20261202.php"
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          test -d "$root/wp-content/mu-plugins"
+          "$php" -l "$base-plugin.php"
+          if [ -f "$dest" ]; then
+            cmp -s "$dest" "$base-plugin.php" || { echo 'Existing plugin differs; abort'; exit 1; }
+            EMDO_INVOICE_TEST_MODE=installed "$php" -d memory_limit=768M "$wp" eval-file "$base-test.php" --path="$root" --allow-root
+            echo 'EXISTING_INSTALL_VERIFIED'
+            exit 0
+          fi
+          EMDO_INVOICE_TEST_PLUGIN="$base-plugin.php" EMDO_INVOICE_TEST_MODE=preflight "$php" -d memory_limit=768M "$wp" eval-file "$base-test.php" --path="$root" --allow-root
+          install -m 0644 "$base-plugin.php" "$dest"
+          if ! cmp -s "$dest" "$base-plugin.php" || ! EMDO_INVOICE_TEST_MODE=installed "$php" -d memory_limit=768M "$wp" eval-file "$base-test.php" --path="$root" --allow-root; then
+            rm -f -- "$dest"
+            echo 'Failed verification; rolled back newly installed plugin' >&2
+            exit 1
+          fi
+          echo 'PRODUCTION_INSTALL_VERIFIED'
+          REMOTE
