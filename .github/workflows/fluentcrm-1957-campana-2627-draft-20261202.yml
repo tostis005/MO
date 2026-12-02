@@ -1,0 +1,81 @@
+name: Save 1957 campaign 26-27 draft only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fluentcrm-1957-campana-2627-draft-20261202.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-1957-2627-draft-only
+  cancel-in-progress: false
+jobs:
+  save-draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Save unscheduled FluentCRM draft without sending
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/aceite-draft.php <<'PHP'
+          <?php
+          if (!defined('WP_CLI') || !WP_CLI) throw new RuntimeException('WP CLI required');
+          if (!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)), ['elmercadodeorigen.com','www.elmercadodeorigen.com'], true)) throw new RuntimeException('Wrong site');
+          $class = '\FluentCrm\App\Models\Campaign';
+          if (!class_exists($class)) throw new RuntimeException('FluentCRM unavailable');
+          $title = '1957 · Nueva campaña 26/27 · SINFILTRO';
+          $subject = 'Nueva campaña 26/27 de 1957: disfrútala con un 10 % de descuento';
+          $preheader = 'Descubre el AOVE sin filtrar de la nueva campaña de 1957 y disfruta de un 10 % de descuento con SINFILTRO.';
+          $html = trim(file_get_contents($args[0]));
+          if (strlen($html)<4000 || !str_contains($html,'##crm.unsubscribe_url##')) throw new RuntimeException('HTML validation');
+          $existing=$class::where('title',$title)->first();
+          if ($existing && (string)$existing->status!=='draft') throw new RuntimeException('Existing campaign is not a draft');
+          $admins=get_users(['role'=>'administrator','orderby'=>'ID','order'=>'ASC','number'=>30]);
+          $admin=null; foreach($admins as $u){if(user_can($u,'fcrm_manage_emails') || user_can($u,'manage_options')){$admin=$u;break;}}
+          if(!$admin) throw new RuntimeException('Administrator unavailable');
+          wp_set_current_user((int)$admin->ID);
+          function emdo_1957_draft_request($method,$route,$params){
+           $request=new WP_REST_Request($method,$route);$request->set_body_params($params);
+           $response=rest_do_request($request);
+           if(is_wp_error($response) || $response->get_status()>=400)throw new RuntimeException('FluentCRM REST draft operation failed');
+           return $response->get_data();
+          }
+          if(!$existing){
+           emdo_1957_draft_request('POST','/fluent-crm/v2/campaigns',['title'=>$title,'design_template'=>'raw_html']);
+           $existing=$class::where('title',$title)->first();
+          }
+          if(!$existing || (string)$existing->status!=='draft')throw new RuntimeException('Could not create draft');
+          $id=(int)$existing->id;
+          emdo_1957_draft_request('PUT','/fluent-crm/v2/campaigns/'.$id,['title'=>$title,'design_template'=>'raw_html','email_subject'=>$subject,'email_pre_header'=>$preheader,'email_body'=>$html]);
+          $check=$class::find($id);
+          if(!$check || (string)$check->status!=='draft' || (string)$check->email_subject!==$subject || trim((string)$check->email_body)!==$html)throw new RuntimeException('Draft verification failed');
+          echo 'ACEITE_1957_DRAFT_SAVED id='.$id.' status=draft'."\n";
+          PHP
+          cat > /tmp/aceite-draft.html <<'HTML'
+          <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nueva campaña 26/27 · El Mercado de Origen</title></head><body style="margin:0;padding:0;background:#e4efed;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden">Descubre el AOVE sin filtrar de la nueva campaña de 1957 y disfruta de un 10 % de descuento con SINFILTRO.</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e4efed"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#f5f8f7;border-radius:8px;overflow:hidden"><tr><td align="center" style="padding:20px"><a href="https://www.elmercadodeorigen.com/"><img src="https://www.elmercadodeorigen.com/wp-content/uploads/2021/03/Logo-sin-fondo-150x150.jpg" alt="El Mercado de Origen" width="90" style="display:block;width:90px;height:auto;border:0"></a></td></tr><tr><td align="center" style="padding:34px 22px;background:#18384a;color:#fff"><p style="font-size:12px;letter-spacing:2px;color:#c2e7dc;font-weight:bold;margin:0 0 12px">ACEITE DE OLIVA VIRGEN EXTRA · 1957</p><h1 style="font:normal 36px/1.12 Georgia,serif;color:#fff;margin:0 0 16px">Ya tenemos aceite de la<br>nueva campaña 26/27</h1><p style="font-size:19px;font-weight:bold;color:#c2e7dc;margin:0 0 14px">Marteña (Picual) y Arbequina</p><p style="font-size:16px;line-height:1.6;margin:0 0 22px">Hay cosas que merece la pena esperar. Ya puedes disfrutar del aceite de oliva virgen extra sin filtrar de la nueva cosecha de nuestro productor 1957.</p><a href="https://www.elmercadodeorigen.com/tienda/1957/" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">Descubrir la nueva campaña →</a></td></tr><tr><td style="padding:20px 20px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e2efea;border:1px solid #b6d4c8;border-radius:8px"><tr><td align="center" style="padding:24px 18px"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#205a60;margin:0 0 8px">UN ALICIENTE PARA ESTRENAR LA COSECHA</p><h2 style="font:normal 26px Georgia,serif;color:#18384a;margin:0 0 8px">Disfruta de la nueva campaña con un</h2><p style="font-size:42px;font-weight:bold;line-height:1.1;color:#205a60;margin:0 0 12px">10 % de descuento</p><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0 0 12px">Introduce este cupón al realizar tu pedido de aceites de 1957:</p><span style="display:inline-block;background:#ffffff;color:#18384a;border:1px dashed #367c82;padding:11px 22px;font-size:20px;font-weight:bold;letter-spacing:2px;border-radius:5px">SINFILTRO</span><div style="padding-top:18px"><a href="https://www.elmercadodeorigen.com/tienda/1957/" style="display:inline-block;background:#18384a;color:#ffffff;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">Aprovechar el 10 % de descuento →</a></div></td></tr></table></td></tr><tr><td align="center" style="padding:26px 24px 12px"><h2 style="font:normal 27px Georgia,serif;color:#18384a;margin:0 0 10px">Dos variedades, dos formas de disfrutarlo</h2><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0">Elaborado en La Ventilla (Córdoba), con extracción en frío y toda la experiencia de una familia dedicada al olivar desde hace tres generaciones.</p></td></tr><tr><td style="padding:8px 20px 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border:1px solid #cbdcda;border-radius:8px"><tr><td style="padding:20px"><p style="font-size:11px;letter-spacing:1.5px;font-weight:bold;color:#205a60;margin:0 0 6px">INTENSIDAD Y CARÁCTER</p><h3 style="font:normal 25px Georgia,serif;color:#18384a;margin:0 0 8px">Marteña (Picual)</h3><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0">Para quienes disfrutan de un aceite con personalidad, notas verdes y ese punto de amargor y picante que alegra una buena tostada.</p></td></tr><tr><td style="padding:0 20px"><div style="border-top:1px solid #cbdcda"></div></td></tr><tr><td style="padding:20px"><p style="font-size:11px;letter-spacing:1.5px;font-weight:bold;color:#205a60;margin:0 0 6px">SUAVIDAD Y AROMA</p><h3 style="font:normal 25px Georgia,serif;color:#18384a;margin:0 0 8px">Arbequina</h3><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0">Más suave y delicada, con un perfil afrutado que encaja de maravilla en ensaladas, verduras y platos en los que buscas un sabor más equilibrado.</p></td></tr><tr><td align="center" style="padding:0 20px 22px"><a href="https://www.elmercadodeorigen.com/tienda/1957/" style="display:inline-block;background:#18384a;color:#ffffff;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">Ver los aceites de 1957 →</a></td></tr></table></td></tr><tr><td align="center" style="padding:24px;background:#e2efea;color:#18384a"><h2 style="font:normal 25px Georgia,serif;margin:0 0 10px">Club EMDO</h2><p style="font-size:15px;line-height:1.6;margin:0">Acumula el 1 % de cashback habitual en tu monedero al comprar con tu cuenta.</p></td></tr><tr><td align="center" style="background:#18384a;color:#fff;padding:28px 22px"><h2 style="font:normal 26px Georgia,serif;margin:0 0 12px">Prepara el pan. Del aceite nos encargamos nosotros.</h2><p style="font-size:15px;line-height:1.6;margin:0 0 16px">Recuerda: 10 % de descuento con el cupón <strong>SINFILTRO</strong>.</p><a href="https://www.elmercadodeorigen.com/tienda/1957/" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">Ver los aceites de 1957 →</a><p style="font-size:15px;margin:24px 0 12px">Síguenos también en nuestros canales:</p><a href="https://whatsapp.com/channel/0029VbE9YBkIN9iuvrocPb3x" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">WhatsApp</a> &nbsp; <a href="https://t.me/elmercadodeorigen" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:13px 20px;border-radius:5px;font-size:15px">Telegram</a></td></tr><tr><td align="center" style="padding:20px;color:#405760;font-size:12px;line-height:1.7">Introduce el cupón SINFILTRO al realizar tu pedido. Consulta precios y disponibilidad en nuestra web.<br>El Mercado de Origen · <a href="https://www.elmercadodeorigen.com/" style="color:#234b60">elmercadodeorigen.com</a><br><a href="##crm.unsubscribe_url##" style="color:#234b60">Date de baja</a> · <a href="##crm.manage_subscription_url##" style="color:#234b60">Gestionar suscripción</a></td></tr></table></td></tr></table></body></html>
+          HTML
+          php -l /tmp/aceite-draft.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          STAGE="/tmp/emdo-1957-2627-draft-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "install -d -m 0700 '$STAGE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/aceite-draft.php /tmp/aceite-draft.html "$USER@$HOST:$STAGE/"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "bash -s -- '$STAGE'" <<'REMOTE' | tee /tmp/aceite-draft-result.txt
+          set -Eeuo pipefail
+          STAGE="$1"
+          trap 'rm -rf "$STAGE"' EXIT
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file "$STAGE/aceite-draft.php" "$STAGE/aceite-draft.html" --path="$ROOT" --allow-root
+          REMOTE
+          grep -Eq '^ACEITE_1957_DRAFT_SAVED id=[0-9]+ status=draft' /tmp/aceite-draft-result.txt
