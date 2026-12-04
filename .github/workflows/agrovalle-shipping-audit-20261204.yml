@@ -72,9 +72,32 @@ jobs:
           echo 'ORANGE_VENDOR='.wp_json_encode(['id'=>$id,'name'=>$profile['store_name']??'','enable'=>$shipping['_wcfmmp_user_shipping_enable']??null,'mode'=>$shipping['_wcfmmp_user_shipping_type']??null,'methods'=>$methods,'locations'=>$loc,'guard_countries'=>class_exists('MDO_Vendor_Country_Guard')?MDO_Vendor_Country_Guard::allowed_countries($id):null,'weight_rate_rows'=>count((array)get_user_meta($id,'_wcfmmp_country_weight_rates',true)),'country_rate_rows'=>count((array)get_user_meta($id,'_wcfmmp_shipping_rates',true))],JSON_UNESCAPED_UNICODE).PHP_EOL;
           }
           foreach(WC_Shipping_Zones::get_zones() as $z)echo 'ORANGE_ZONE='.wp_json_encode(['id'=>$z['zone_id'],'name'=>$z['zone_name'],'locations'=>$z['zone_locations']],JSON_UNESCAPED_UNICODE).PHP_EOL;
+          $pid=0;$variation=0;
+          foreach($products as $p)if($p['post_author']==93 && $p['post_status']==='publish' && strpos($p['post_name'],'navelina')!==false){$pid=(int)$p['ID'];foreach($p['variations'] as $v)if($v['purchasable'] && $v['stock']==='instock' && ($v['attributes']['attribute_pa_peso']??'')==='15kg-de-naranja-de-mesa')$variation=(int)$v['id'];}
+          if(!$pid||!$variation)throw new RuntimeException('Expected product unavailable');
+          $rows=$wpdb->get_results("SELECT zone_id,instance_id,method_id,is_enabled,settings FROM {$wpdb->prefix}wcfm_marketplace_shipping_zone_methods WHERE vendor_id=93",ARRAY_A);
+          foreach($rows as $r){$s=maybe_unserialize($r['settings']);echo 'ORANGE_RAW_METHOD='.wp_json_encode(['zone'=>$r['zone_id'],'instance'=>$r['instance_id'],'method'=>$r['method_id'],'enabled'=>$r['is_enabled'],'settings_type'=>gettype($s),'settings'=>is_array($s)?$s:(is_scalar($s)?substr((string)$s,0,500):null)],JSON_UNESCAPED_UNICODE).PHP_EOL;}
+          foreach([1,29,10] as $id){$z=new WC_Shipping_Zone($id);echo 'ORANGE_GATEWAY='.wp_json_encode(['zone'=>$id,'methods'=>array_map(static function($m){return ['id'=>$m->id,'enabled'=>$m->enabled];},$z->get_shipping_methods())]).PHP_EOL;}
+          if(!WC()->session)WC()->initialize_session();
+          if(!WC()->customer)WC()->customer=new WC_Customer(0,true);
+          if(!WC()->cart)WC()->cart=new WC_Cart();
+          $v=wc_get_product($variation);$price=(float)$v->get_price();$item=['product_id'=>$pid,'variation_id'=>$variation,'variation'=>$v->get_variation_attributes(),'data'=>$v,'quantity'=>1,'line_total'=>$price,'line_subtotal'=>$price,'line_tax'=>0,'line_subtotal_tax'=>0];
+          foreach([['ES','M','Madrid','28001'],['ES','B','Barcelona','08001'],['ES','CO','Cordoba','14001'],['ES','PM','Palma','07001'],['ES','GC','Las Palmas','35001'],['PT','','Lisboa','1000-001']] as [$country,$state,$city,$postcode]){
+          try{
+          WC()->customer->set_shipping_country($country);WC()->customer->set_shipping_state($state);WC()->customer->set_shipping_postcode($postcode);WC()->customer->set_shipping_city($city);
+          $package=['contents'=>['orange-test'=>$item],'contents_cost'=>$price,'cart_subtotal'=>$price,'applied_coupons'=>[],'user'=>['ID'=>0],'destination'=>['country'=>$country,'state'=>$state,'postcode'=>$postcode,'city'=>$city,'address'=>'','address_1'=>'','address_2'=>''],'vendor_id'=>93];
+          $zone=WC_Shipping_Zones::get_zone_matching_package($package);
+          $shipping=WC()->shipping();WC()->session->__unset('shipping_for_package_0');
+          $result=$shipping->calculate_shipping_for_package($package,0);
+          $rates=[];foreach(($result['rates']??[]) as $rate)$rates[]=['id'=>$rate->get_id(),'label'=>$rate->get_label(),'cost'=>$rate->get_cost()];
+          echo 'ORANGE_QUOTE='.wp_json_encode(['country'=>$country,'state'=>$state,'postcode'=>$postcode,'zone'=>$zone->get_id(),'rates'=>$rates,'notices'=>array_map(static function($n){return wp_strip_all_tags($n['notice']??'');},wc_get_notices('error'))],JSON_UNESCAPED_UNICODE).PHP_EOL;
+          wc_clear_notices();
+          }catch(Throwable $e){echo 'ORANGE_QUOTE_ERROR='.wp_json_encode(['postcode'=>$postcode,'error'=>$e->getMessage()]).PHP_EOL;}
+          }
           PHPFILE
           php -l "$RUNNER_TEMP/orange-audit.php"
           REMOTE_SCRIPT="/tmp/agrovalle-shipping-audit-${GITHUB_RUN_ID}.php"
           sshpass -e scp $SCP "$RUNNER_TEMP/orange-audit.php" "$STAGING_USER@$STAGING_HOST:$REMOTE_SCRIPT"
           trap 'sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f $REMOTE_SCRIPT" >/dev/null 2>&1 || true' EXIT
           sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "'$PHP' -d memory_limit=1536M '$WP' eval-file '$REMOTE_SCRIPT' --path='$PROD' --allow-root"
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "grep -RInF --include='*.php' -- 'No podemos enviar los productos de este productor' '$PROD/wp-content/mu-plugins' '$PROD/wp-content/themes' '$PROD/wp-content/plugins' 2>/dev/null | cut -c1-450 | head -15 || true"
