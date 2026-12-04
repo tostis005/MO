@@ -1,0 +1,112 @@
+name: Invalidate WooCommerce shipping cache without deleting sessions
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/agrovalle-shipping-cache-20261204.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agrovalle-shipping-cache-20261204
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      STAGING_HOST: ${{ secrets.STAGING_HOST }}
+      STAGING_PORT: ${{ secrets.STAGING_PORT }}
+      STAGING_USER: ${{ secrets.STAGING_USER }}
+      STAGING_PASSWORD: ${{ secrets.STAGING_PASSWORD }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Invalidate only shipping caches and verify persisted version and cart
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          PORT="${STAGING_PORT:-22}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$PORT" -H "$STAGING_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          SSH="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=30 -p $PORT"
+          SCP="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -P $PORT"
+          INFO="$(sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" '
+            set -e
+            wp_bin=$(command -v wp)
+            php_bin=$(command -v php || true)
+            [ -n "$php_bin" ] || php_bin=$(find /opt/plesk/php -maxdepth 3 -type f -path "*/bin/php" 2>/dev/null | sort -Vr | head -n1)
+            for cfg in $(find /var/www/vhosts "$HOME" -maxdepth 7 -type f -path "*/httpdocs/wp-config.php" 2>/dev/null); do
+              p=$(dirname "$cfg")
+              url=$("$php_bin" "$wp_bin" option get siteurl --path="$p" --skip-plugins --skip-themes --allow-root 2>/dev/null || true)
+              case "$url" in
+                https://www.elmercadodeorigen.com|http://www.elmercadodeorigen.com|https://elmercadodeorigen.com|http://elmercadodeorigen.com)
+                  printf "%s|%s|%s" "$p" "$php_bin" "$wp_bin"; break ;;
+              esac
+            done
+          ')"
+          test -n "$INFO"
+          PROD="${INFO%%|*}"
+          REST="${INFO#*|}"
+          PHP="${REST%%|*}"
+          WP="${REST#*|}"
+          cat > "$RUNNER_TEMP/invalidate.php" <<'PHPFILE'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!class_exists('WC_Cache_Helper'))throw new RuntimeException('WooCommerce CLI required');
+          foreach(['home','siteurl'] as $key)if(!in_array(wp_parse_url(get_option($key),PHP_URL_HOST),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong host');
+          global $wpdb;
+          $zone=WC_Shipping_Zones::get_zone(1);
+          if(!$zone||stripos($zone->get_zone_name(),'pen')===false)throw new RuntimeException('Mainland zone not found');
+          $method=$wpdb->get_row("SELECT method_id,is_enabled FROM {$wpdb->prefix}wcfm_marketplace_shipping_zone_methods WHERE vendor_id=93 AND zone_id=1 AND instance_id=205",ARRAY_A);
+          if(!$method||$method['method_id']!=='free_shipping'||(int)$method['is_enabled']!==1)throw new RuntimeException('Expected enabled mainland shipping missing');
+          $before=WC_Cache_Helper::get_transient_version('shipping');
+          if((string)$before===(string)time())sleep(2);
+          $after=WC_Cache_Helper::get_transient_version('shipping',true);
+          if((string)$before===(string)$after)throw new RuntimeException('Shipping cache version unchanged');
+          if(method_exists('WC_Cache_Helper','invalidate_cache_group'))WC_Cache_Helper::invalidate_cache_group('shipping_zones');
+          delete_transient('mdo_supported_shipping_countries_v1');
+          echo 'SHIPPING_CACHE_INVALIDATED='.wp_json_encode(['before'=>$before,'after'=>$after,'sessions_deleted'=>false,'tariffs_changed'=>false]).PHP_EOL;
+          PHPFILE
+          php -l "$RUNNER_TEMP/invalidate.php"
+          cat > "$RUNNER_TEMP/verify.php" <<'PHPFILE'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!class_exists('WC_Cache_Helper'))throw new RuntimeException('WooCommerce CLI required');
+          echo 'SHIPPING_CACHE_PERSISTED='.WC_Cache_Helper::get_transient_version('shipping').PHP_EOL;
+          global $wpdb;
+          $pid=(int)$wpdb->get_var("SELECT ID FROM {$wpdb->posts} WHERE post_author=93 AND post_type='product' AND post_status='publish' AND post_name='caja-de-naranjas-de-mesa-de-la-variedad-navelina'");
+          $p=wc_get_product($pid);if(!$p||!$p->is_type('variable'))throw new RuntimeException('Navelina missing');
+          $v=null;foreach($p->get_children() as $id){$x=wc_get_product($id);if($x&&$x->is_purchasable()&&$x->is_in_stock()&&($x->get_variation_attributes()['attribute_pa_peso']??'')==='15kg-de-naranja-de-mesa'){$v=$x;break;}}
+          if(!$v)throw new RuntimeException('Variation missing');
+          if(!WC()->session)WC()->initialize_session();
+          if(!WC()->customer)WC()->customer=new WC_Customer(0,true);
+          if(!WC()->cart)WC()->cart=new WC_Cart();
+          if(!WC()->cart->is_empty())throw new RuntimeException('Unexpected nonempty CLI cart');
+          foreach(['billing','shipping'] as $kind){WC()->customer->{'set_'.$kind.'_country'}('ES');WC()->customer->{'set_'.$kind.'_state'}('M');WC()->customer->{'set_'.$kind.'_postcode'}('28001');WC()->customer->{'set_'.$kind.'_city'}('Madrid');}
+          WC()->customer->set_calculated_shipping(true);
+          $key=WC()->cart->add_to_cart($pid,1,$v->get_id(),$v->get_variation_attributes());if(!$key)throw new RuntimeException('Cart add failed');
+          WC()->cart->calculate_totals();
+          $pkgs=WC()->shipping()->get_packages();$ok=false;foreach($pkgs as $pkg)foreach($pkg['rates']??[] as $r)if($r->get_id()==='free_shipping:205'&&(float)$r->get_cost()===0.0)$ok=true;
+          if(!$ok)throw new RuntimeException('Mainland shipping missing after invalidation');
+          echo 'SHIPPING_CACHE_CART_OK=free_shipping:205 cost=0 cart_items='.WC()->cart->get_cart_contents_count().PHP_EOL;
+          WC()->cart->empty_cart(false);
+          PHPFILE
+          php -l "$RUNNER_TEMP/verify.php"
+          REMOTE_A="/tmp/emdo-shipping-cache-a-${GITHUB_RUN_ID}.php"
+          REMOTE_B="/tmp/emdo-shipping-cache-b-${GITHUB_RUN_ID}.php"
+          sshpass -e scp $SCP "$RUNNER_TEMP/invalidate.php" "$STAGING_USER@$STAGING_HOST:$REMOTE_A"
+          sshpass -e scp $SCP "$RUNNER_TEMP/verify.php" "$STAGING_USER@$STAGING_HOST:$REMOTE_B"
+          trap 'sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f $REMOTE_A $REMOTE_B" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "'$PHP' -d memory_limit=1536M '$WP' eval-file '$REMOTE_A' --path='$PROD' --allow-root" | tee "$RUNNER_TEMP/invalidation.log"
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "'$PHP' -d memory_limit=1536M '$WP' eval-file '$REMOTE_B' --path='$PROD' --allow-root" | tee "$RUNNER_TEMP/verification.log"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json,sys,pathlib
+          d=pathlib.Path(sys.argv[1])
+          a=next(l.split('=',1)[1] for l in (d/'invalidation.log').read_text().splitlines() if l.startswith('SHIPPING_CACHE_INVALIDATED='))
+          b=next(l.split('=',1)[1] for l in (d/'verification.log').read_text().splitlines() if l.startswith('SHIPPING_CACHE_PERSISTED='))
+          assert str(json.loads(a)['after'])==b, 'Cache version did not persist'
+          assert 'SHIPPING_CACHE_CART_OK=' in (d/'verification.log').read_text()
+          print('SHIPPING_CACHE_VERIFIED')
+          PY
