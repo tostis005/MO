@@ -1,0 +1,91 @@
+name: Save oranges campaign 26-27 draft only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fluentcrm-naranjas-2627-draft-20261204.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-naranjas-2627-draft-only
+  cancel-in-progress: false
+jobs:
+  save-draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Save unscheduled FluentCRM draft without sending
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/naranjas-draft.php <<'PHP'
+          <?php
+          if (!defined('WP_CLI') || !WP_CLI) throw new RuntimeException('WP CLI required');
+          if (!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)), ['elmercadodeorigen.com','www.elmercadodeorigen.com'], true)) throw new RuntimeException('Wrong site');
+          $class = '\FluentCrm\App\Models\Campaign';
+          if (!class_exists($class)) throw new RuntimeException('FluentCRM unavailable');
+          $title = 'Naranjas · Nueva campaña 26/27 · EMDONARANJAS';
+          $subject = '🍊 ¡Vuelven nuestras naranjas! Celébralo con un 10 % de descuento';
+          $preheader = 'Vuelven las naranjas de siempre. Empezamos con Navelina y un 10 % de descuento con EMDONARANJAS.';
+          $html = trim(file_get_contents($args[0]));
+          if (strlen($html)<4000 || !str_contains($html,'##crm.unsubscribe_url##')) throw new RuntimeException('HTML validation');
+          $existing=$class::where('title',$title)->first();
+          if ($existing && (string)$existing->status!=='draft') throw new RuntimeException('Existing campaign is not a draft');
+          $admins=get_users(['role'=>'administrator','orderby'=>'ID','order'=>'ASC','number'=>30]);
+          $admin=null; foreach($admins as $u){if(user_can($u,'fcrm_manage_emails') || user_can($u,'manage_options')){$admin=$u;break;}}
+          if(!$admin) throw new RuntimeException('Administrator unavailable');
+          wp_set_current_user((int)$admin->ID);
+          function emdo_naranjas_draft_request($method,$route,$params){
+           $request=new WP_REST_Request($method,$route);$request->set_body_params($params);
+           $response=rest_do_request($request);
+           if(is_wp_error($response) || $response->get_status()>=400)throw new RuntimeException('FluentCRM REST draft operation failed');
+           return $response->get_data();
+          }
+          if(!$existing){
+           emdo_naranjas_draft_request('POST','/fluent-crm/v2/campaigns',['title'=>$title,'design_template'=>'raw_html']);
+           $existing=$class::where('title',$title)->first();
+          }
+          if(!$existing || (string)$existing->status!=='draft')throw new RuntimeException('Could not create draft');
+          $id=(int)$existing->id;
+          emdo_naranjas_draft_request('PUT','/fluent-crm/v2/campaigns/'.$id,['title'=>$title,'design_template'=>'raw_html','email_subject'=>$subject,'email_pre_header'=>$preheader,'email_body'=>$html]);
+          $check=$class::find($id);
+          if(!$check || (string)$check->status!=='draft' || (string)$check->email_subject!==$subject || trim((string)$check->email_body)!==$html)throw new RuntimeException('Draft verification failed');
+          echo 'NARANJAS_DRAFT_SAVED id='.$id.' status=draft'."\n";
+          try {
+           if (class_exists('WC_Coupon')) {
+            $coupon = new WC_Coupon('EMDONARANJAS');
+            echo 'COUPON id='.(int)$coupon->get_id().' type='.$coupon->get_discount_type().' amount='.$coupon->get_amount()."\n";
+           }
+           if (function_exists('wc_get_product')) {
+            $q = new WP_Query(['post_type'=>'product','post_status'=>'publish','s'=>'navelina','posts_per_page'=>20,'fields'=>'ids']);
+            foreach($q->posts as $pid){$p=wc_get_product($pid);if($p)echo 'NAVELINA id='.$pid.' stock='.$p->get_stock_status().' purchasable='.($p->is_purchasable()?'yes':'no').' url='.get_permalink($pid)."\n";}
+           }
+          } catch (Throwable $e) {echo "OPTIONAL_CATALOG_AUDIT_UNAVAILABLE\n";}
+          PHP
+          cat > /tmp/naranjas-draft.html <<'HTML'
+          <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vuelven nuestras naranjas · El Mercado de Origen</title></head><body style="margin:0;padding:0;background:#e4efed;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden">Vuelven las naranjas de siempre. Empezamos con Navelina y un 10 % de descuento con EMDONARANJAS.</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e4efed"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#f5f8f7;border-radius:8px;overflow:hidden"><tr><td align="center" style="padding:20px"><a href="https://www.elmercadodeorigen.com/"><img src="https://www.elmercadodeorigen.com/wp-content/uploads/2021/03/Logo-sin-fondo-150x150.jpg" alt="El Mercado de Origen" width="90" style="display:block;width:90px;height:auto;border:0"></a></td></tr><tr><td align="center" style="padding:34px 22px;background:#18384a;color:#fff"><p style="font-size:12px;letter-spacing:2px;color:#fce4bc;font-weight:bold;margin:0 0 12px">NUEVA TEMPORADA · 2026/2027</p><p style="font-size:44px;line-height:1;margin:0 0 12px">&#127818;</p><h1 style="font:normal 38px/1.12 Georgia,serif;color:#fff;margin:0 0 16px">¡Vuelven nuestras naranjas!</h1><p style="font-size:19px;font-weight:bold;color:#fce4bc;margin:0 0 14px">Las de siempre, las que ya conoces.</p><p style="font-size:16px;line-height:1.65;margin:0 0 22px">La temporada pasada, por cuestiones de producción, no pudimos ofrecerte nuestras naranjas. Este año nos hace especial ilusión anunciarte que vuelven las mismas naranjas que tanto hemos disfrutado en campañas anteriores.</p><a href="https://www.elmercadodeorigen.com/categoria-producto/naranjas/" style="display:inline-block;background:#fce4bc;color:#18384a;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Ver las naranjas &rarr;</a></td></tr><tr><td style="padding:20px 20px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff1dc;border:1px solid #ebc78d;border-radius:8px"><tr><td align="center" style="padding:25px 15px"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#8b4817;margin:0 0 8px">CELEBRAMOS SU VUELTA</p><h2 style="font:normal 26px Georgia,serif;color:#18384a;margin:0 0 8px">Estrena la temporada con un</h2><p style="font-size:40px;font-weight:bold;line-height:1.1;color:#a94d0b;margin:0 0 12px">10 % de descuento</p><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0 0 12px">Introduce este cupón al realizar tu pedido de naranjas:</p><span style="display:inline-block;background:#fff;color:#18384a;border:1px dashed #b86a25;padding:12px 16px;font-size:19px;font-weight:bold;letter-spacing:1px;border-radius:5px">EMDONARANJAS</span><div style="padding-top:18px"><a href="https://www.elmercadodeorigen.com/categoria-producto/naranjas/" style="display:inline-block;background:#18384a;color:#ffffff;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Aprovechar el 10 % de descuento &rarr;</a></div></td></tr></table></td></tr><tr><td align="center" style="padding:28px 24px 14px"><h2 style="font:normal 29px Georgia,serif;color:#18384a;margin:0 0 10px">Empezamos con la Navelina</h2><p style="font-size:16px;line-height:1.65;color:#243b46;margin:0">Una de las primeras variedades de la temporada. Jugosa, de sabor agradable y perfecta para disfrutar tanto a gajos como en un zumo recién exprimido.</p></td></tr><tr><td style="padding:8px 20px 25px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:23px"><p style="font-size:11px;letter-spacing:1.5px;font-weight:bold;color:#205a60;margin:0 0 8px">ESTO NO HA HECHO MÁS QUE EMPEZAR</p><h3 style="font:normal 25px Georgia,serif;color:#18384a;margin:0 0 10px">Más variedades, próximamente</h3><p style="font-size:15px;line-height:1.65;color:#243b46;margin:0 0 18px">A medida que avance la campaña y estén listas las siguientes variedades, las iremos incorporando a nuestra web para que puedas disfrutarlas en su momento de temporada.</p><a href="https://www.elmercadodeorigen.com/categoria-producto/naranjas/" style="display:inline-block;background:#18384a;color:#ffffff;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Descubrir las naranjas &rarr;</a></td></tr></table></td></tr><tr><td align="center" style="padding:24px;background:#e2efea;color:#18384a"><h2 style="font:normal 25px Georgia,serif;margin:0 0 10px">Club EMDO</h2><p style="font-size:15px;line-height:1.6;margin:0">Acumula el 1 % de cashback habitual en tu monedero al comprar con tu cuenta.</p></td></tr><tr><td align="center" style="background:#18384a;color:#fff;padding:28px 22px"><h2 style="font:normal 26px Georgia,serif;margin:0 0 12px">Qué ganas teníamos de volver a tenerlas.</h2><p style="font-size:15px;line-height:1.6;margin:0 0 16px">Recuerda: <strong>10 % de descuento</strong> con el cupón <strong>EMDONARANJAS</strong>.</p><a href="https://www.elmercadodeorigen.com/categoria-producto/naranjas/" style="display:inline-block;background:#fce4bc;color:#18384a;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Comprar naranjas &rarr;</a><p style="font-size:15px;margin:24px 0 12px">Síguenos también en nuestros canales:</p><a href="https://whatsapp.com/channel/0029VbE9YBkIN9iuvrocPb3x" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:12px 18px;border-radius:5px;font-size:15px">WhatsApp</a> &nbsp; <a href="https://t.me/elmercadodeorigen" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:12px 18px;border-radius:5px;font-size:15px">Telegram</a></td></tr><tr><td align="center" style="padding:20px;color:#405760;font-size:12px;line-height:1.7">Introduce el cupón EMDONARANJAS al realizar tu pedido. Consulta precios y disponibilidad en nuestra web.<br>El Mercado de Origen · <a href="https://www.elmercadodeorigen.com/" style="color:#234b60">elmercadodeorigen.com</a><br><a href="##crm.unsubscribe_url##" style="color:#234b60">Date de baja</a> · <a href="##crm.manage_subscription_url##" style="color:#234b60">Gestionar suscripción</a></td></tr></table></td></tr></table></body></html>
+          HTML
+          php -l /tmp/naranjas-draft.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          STAGE="/tmp/emdo-naranjas-2627-draft-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "install -d -m 0700 '$STAGE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/naranjas-draft.php /tmp/naranjas-draft.html "$USER@$HOST:$STAGE/"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "bash -s -- '$STAGE'" <<'REMOTE' | tee /tmp/naranjas-draft-result.txt
+          set -Eeuo pipefail
+          STAGE="$1"
+          trap 'rm -rf "$STAGE"' EXIT
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file "$STAGE/naranjas-draft.php" "$STAGE/naranjas-draft.html" --path="$ROOT" --allow-root
+          REMOTE
+          grep -Eq '^NARANJAS_DRAFT_SAVED id=[0-9]+ status=draft' /tmp/naranjas-draft-result.txt
