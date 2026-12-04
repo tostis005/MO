@@ -25,7 +25,7 @@ foreach($products as $p) {
     else $other[]=(int)$p['ID'];
 }
 echo 'AGROVALLE_TARGET='.wp_json_encode(['id'=>$id,'slug'=>$row['user_nicename'],'store_name'=>$profile['store_name'],'citrus_products'=>$orange,'other_product_ids'=>$other],JSON_UNESCAPED_UNICODE).PHP_EOL;
-if(!$orange || $other) throw new RuntimeException('Vendor is not exclusively a published citrus producer; no changes');
+if($other || (!$orange && !($id===93 && $row['user_nicename']==='agrovalle' && sanitize_title((string)$profile['store_name'])==='agrovalle'))) throw new RuntimeException('Unexpected vendor identity or non-citrus published products; no changes');
 $description=<<<'HTML'
 <p>Agrovalle es un proyecto agrícola familiar que nace en el Valle del Guadalquivir, en la provincia de Córdoba. Detrás de él se encuentran Pepe Lillo y su familia, vinculados desde hace más de quince años al cultivo de naranjas y otros productos de la huerta. Su explotación, la finca Las Escalonias, está situada entre Palma del Río y Hornachuelos, en una comarca de gran tradición citrícola.</p>
 <p>En la finca combinan el conocimiento de la agricultura tradicional con la formación técnica de dos ingenieros agrónomos de la familia. Esta forma de trabajar les permite prestar especial atención al cuidado de los árboles, al desarrollo de la fruta y a la elección del momento adecuado de recolección.</p>
