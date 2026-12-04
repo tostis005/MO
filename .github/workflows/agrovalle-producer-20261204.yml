@@ -1,0 +1,95 @@
+name: Agrovalle producer name, directory image and About production
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/agrovalle-producer-20261204.yml'
+      - '.github/scripts/agrovalle-producer-20261204.php'
+      - '.github/assets/agrovalle-20261204/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agrovalle-producer-20261204
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      STAGING_HOST: ${{ secrets.STAGING_HOST }}
+      STAGING_PORT: ${{ secrets.STAGING_PORT }}
+      STAGING_USER: ${{ secrets.STAGING_USER }}
+      STAGING_PASSWORD: ${{ secrets.STAGING_PASSWORD }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source image and convert to directory WebP
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          php -l .github/scripts/agrovalle-producer-20261204.php
+          base64 -d .github/assets/agrovalle-20261204/directory.avif.b64 > "$RUNNER_TEMP/agrovalle-source.avif"
+          echo "18bde3f06d48fcfade5895eb67abfb05fb5d52453e76841bb82a03a04fef502f  $RUNNER_TEMP/agrovalle-source.avif" | sha256sum -c
+          python3 -m venv "$RUNNER_TEMP/agrovalle-venv"
+          "$RUNNER_TEMP/agrovalle-venv/bin/pip" install --quiet 'Pillow>=11.3.0'
+          "$RUNNER_TEMP/agrovalle-venv/bin/python" - "$RUNNER_TEMP" <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import sys
+          p=Path(sys.argv[1])
+          with Image.open(p/"agrovalle-source.avif") as im:
+              assert im.size == (480,185)
+              im.convert("RGB").save(p/"agrovalle-directory.webp",format="WEBP",quality=88,method=6)
+          PY
+      - name: Apply native WCFM profile safely to production only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          PORT="${STAGING_PORT:-22}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$PORT" -H "$STAGING_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          SSH="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=30 -p $PORT"
+          SCP="-o BatchMode=no -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes -P $PORT"
+          INFO="$(sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" '
+            set -e
+            wp_bin=$(command -v wp)
+            php_bin=$(command -v php || true)
+            [ -n "$php_bin" ] || php_bin=$(find /opt/plesk/php -maxdepth 3 -type f -path "*/bin/php" 2>/dev/null | sort -Vr | head -n1)
+            for cfg in $(find /var/www/vhosts "$HOME" -maxdepth 7 -type f -path "*/httpdocs/wp-config.php" 2>/dev/null); do
+              p=$(dirname "$cfg")
+              url=$("$php_bin" "$wp_bin" option get siteurl --path="$p" --skip-plugins --skip-themes --allow-root 2>/dev/null || true)
+              case "$url" in
+                https://www.elmercadodeorigen.com|http://www.elmercadodeorigen.com|https://elmercadodeorigen.com|http://elmercadodeorigen.com)
+                  printf "%s|%s|%s" "$p" "$php_bin" "$wp_bin"; break ;;
+              esac
+            done
+          ')"
+          test -n "$INFO"
+          PROD="${INFO%%|*}"
+          REST="${INFO#*|}"
+          PHP="${REST%%|*}"
+          WP="${REST#*|}"
+          REMOTE_SCRIPT="/tmp/agrovalle-profile-${GITHUB_RUN_ID}.php"
+          REMOTE_IMAGE="/tmp/agrovalle-directory-${GITHUB_RUN_ID}.webp"
+          sshpass -e scp $SCP .github/scripts/agrovalle-producer-20261204.php "$STAGING_USER@$STAGING_HOST:$REMOTE_SCRIPT"
+          sshpass -e scp $SCP "$RUNNER_TEMP/agrovalle-directory.webp" "$STAGING_USER@$STAGING_HOST:$REMOTE_IMAGE"
+          trap 'sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f $REMOTE_SCRIPT $REMOTE_IMAGE" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "bash -s -- '$PROD' '$PHP' '$WP' '$REMOTE_SCRIPT' '$REMOTE_IMAGE'" <<'REMOTE' | tee "$RUNNER_TEMP/agrovalle-profile.log"
+          set -Eeuo pipefail
+          prod="$1"; php="$2"; wp="$3"; script="$4"; image="$5"
+          export PATH="$(dirname "$php"):$PATH"
+          AGROVALLE_DIRECTORY_FILE="$image" "$php" -d memory_limit=1536M "$wp" eval-file "$script" --path="$prod" --allow-root
+          REMOTE
+          grep -q '^AGROVALLE_UPDATED=' "$RUNNER_TEMP/agrovalle-profile.log"
+      - name: Save operational evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agrovalle-production-profile-20261204
+          path: ${{ runner.temp }}/agrovalle-profile.log
+          if-no-files-found: warn
+          retention-days: 30
