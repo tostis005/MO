@@ -77,4 +77,4 @@ jobs:
           REMOTE_SCRIPT="/tmp/agrovalle-shipping-audit-${GITHUB_RUN_ID}.php"
           sshpass -e scp $SCP "$RUNNER_TEMP/orange-audit.php" "$STAGING_USER@$STAGING_HOST:$REMOTE_SCRIPT"
           trap 'sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "rm -f $REMOTE_SCRIPT" >/dev/null 2>&1 || true' EXIT
-          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "'$PHP' '$WP' eval-file '$REMOTE_SCRIPT' --path='$PROD' --allow-root"
+          sshpass -e ssh $SSH "$STAGING_USER@$STAGING_HOST" "'$PHP' -d memory_limit=1536M '$WP' eval-file '$REMOTE_SCRIPT' --path='$PROD' --allow-root"
