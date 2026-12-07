@@ -1,0 +1,88 @@
+name: Configure native Discount Rules Hidalgo paleta
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/configure-hidalgo-paleta-discount-20261207.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-hidalgo-paleta-promo
+  cancel-in-progress: false
+jobs:
+  audit-and-disable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Configure only exact variation; require verified stock cap
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/emdo-hidalgo-paleta.php <<'PHP'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!class_exists('WC_Product_Variation'))throw new RuntimeException('WooCommerce required');
+          if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
+          global $wpdb;
+          $post=get_page_by_path('paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra',OBJECT,'product');
+          if(!$post||$post->post_status!=='publish'||(int)$post->post_author!==4917)throw new RuntimeException('Product/vendor not verified');
+          $p=wc_get_product($post->ID);if(!$p||!$p->is_type('variable'))throw new RuntimeException('Not variable');
+          $matches=[];
+          foreach($p->get_children() as $id){
+           $v=wc_get_product($id);if(!$v)continue;
+           $a=remove_accents(strtolower(rawurldecode(implode(' ',array_values($v->get_variation_attributes())))));
+           $a=str_replace([',','–','—'],['.','-','-'],$a);
+           $a=preg_replace('/[^a-z0-9.]+/','-',$a);
+           $a=str_replace('4-5-5','4.5-5',$a);
+           if(preg_match('/(?:^|-)4\.5-5-?kg(?:-|$)/',$a)&&strpos($a,'cuchillo')!==false&&strpos($a,'maquina')===false&&strpos($a,'deshues')===false)$matches[]=$v;
+          }
+          if(count($matches)!==1)throw new RuntimeException('Expected one matching variation; got '.count($matches));
+          $v=$matches[0];$vid=$v->get_id();
+          echo 'TARGET '.wp_json_encode(['parent'=>$p->get_id(),'variation'=>$vid,'attrs'=>$v->get_variation_attributes(),'price'=>$v->get_price(),'stock'=>$v->get_stock_quantity(),'manage_stock'=>$v->get_manage_stock('edit'),'backorders'=>$v->get_backorders(),'status'=>$v->get_stock_status()],JSON_UNESCAPED_UNICODE)."\n";
+          if(!$v->is_purchasable())throw new RuntimeException('Not purchasable');
+          foreach(['woo-discount-rules/woo-discount-rules.php','woo-discount-rules-pro/woo-discount-rules-pro.php'] as $plugin)if(!in_array($plugin,(array)get_option('active_plugins',[]),true))throw new RuntimeException('Plugin inactive');
+          $table=$wpdb->prefix.'wdr_rules';$rows=$wpdb->get_results("SELECT * FROM ".$table." ORDER BY id",ARRAY_A);
+          if(!$rows)throw new RuntimeException('Rule table missing');
+          $title='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';$base=null;
+          foreach($rows as $row){
+           if((int)$row['id']===16)$base=$row;
+           if($row['title']===$title&&empty($row['deleted'])){echo 'EXISTING '.wp_json_encode(['id'=>$row['id'],'enabled'=>$row['enabled'],'filters'=>$row['filters'],'adjustment'=>$row['cart_adjustments']])."\n";exit;}
+          }
+          if(!$base)throw new RuntimeException('Previous native rule missing');
+          $adj=json_decode($base['cart_adjustments'],true);
+          if(!is_array($adj)||($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==2.5)throw new RuntimeException('Template changed');
+          if(!empty(json_decode((string)$base['conditions'],true)))throw new RuntimeException('Template conditions not empty');
+          $stock_ok=$v->get_manage_stock('edit')===true&&(int)$v->get_stock_quantity()>0&&(int)$v->get_stock_quantity()<=10&&$v->get_backorders()==='no'&&$v->is_in_stock();
+          $new=$base;unset($new['id']);
+          $new['title']=$title;$new['enabled']=0;$new['deleted']=0;$new['exclusive']=0;
+          $new['priority']=1+max(array_map(function($r){return (int)$r['priority'];},$rows));
+          $new['filters']=wp_json_encode((object)['1'=>['type'=>'products','method'=>'in_list','value'=>[(string)$vid],'product_variants'=>[(int)$vid],'product_variants_for_sale_badge'=>[]]]);
+          $adj['value']='5';$adj['label']='5% extra Hidalgo de la Jara';$new['cart_adjustments']=wp_json_encode($adj);
+          foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum'] as $k)if(array_key_exists($k,$new))$new[$k]=is_numeric($base[$k])?'0':($base[$k]===null?null:'');
+          foreach(['created_on','modified_on'] as $k)if(isset($new[$k]))$new[$k]=is_numeric($base[$k])?time():current_time('mysql');
+          if($wpdb->insert($table,$new)!==1)throw new RuntimeException('Insert failed: '.$wpdb->last_error);
+          $rid=(int)$wpdb->insert_id;
+          $after=$wpdb->get_row($wpdb->prepare("SELECT * FROM ".$table." WHERE id=%d",$rid),ARRAY_A);
+          if(!$after||json_decode($after['filters'],true)!==json_decode($new['filters'],true)||json_decode($after['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true)||(int)$after['enabled']!==0)throw new RuntimeException('Saved rule verification failed');
+          echo 'RULE_CREATED '.wp_json_encode(['id'=>$rid,'enabled'=>0,'stock_cap_verified'=>$stock_ok,'filters'=>json_decode($after['filters'],true),'adjustment'=>json_decode($after['cart_adjustments'],true),'discount_type'=>$after['discount_type'],'apply_to'=>$after['apply_to']])."\n";
+          if(!$stock_ok){echo "STOCK_CAP_NOT_VERIFIED; saved disabled; existing stock and rules unchanged\n";exit;}
+          if($wpdb->update($table,['enabled'=>1],['id'=>$rid,'enabled'=>0])!==1)throw new RuntimeException('Enable failed');
+          echo "RULE_ENABLED id=$rid variation=$vid\n";
+          PHP
+          php -l /tmp/emdo-hidalgo-paleta.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          REMOTE="/tmp/emdo-hidalgo-paleta-$GITHUB_RUN_ID.php"
+          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-hidalgo-paleta.php "$USER@$HOST:$REMOTE"
+          trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file '$REMOTE' --path='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
+          grep -Eq 'RULE_CREATED|EXISTING' /tmp/emdo-hidalgo-paleta-report.txt
