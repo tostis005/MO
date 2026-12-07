@@ -28,8 +28,18 @@ jobs:
           if(!defined('WP_CLI')||!WP_CLI||!class_exists('WC_Product_Variation'))throw new RuntimeException('WooCommerce required');
           if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
           global $wpdb;
-          $post=get_page_by_path('paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra',OBJECT,'product');
-          if(!$post||$post->post_status!=='publish'||(int)$post->post_author!==4917)throw new RuntimeException('Product/vendor not verified');
+          $candidates=[];
+          foreach(get_posts(['post_type'=>'product','post_status'=>'publish','posts_per_page'=>-1,'s'=>'paleta','suppress_filters'=>true]) as $candidate){
+           $n=remove_accents(strtolower($candidate->post_title));
+           if(strpos($n,'paleta')===false||strpos($n,'bellota')===false||strpos($n,'100')===false||strpos($n,'dop')===false||strpos($n,'pedroches')===false)continue;
+           $owner=get_userdata($candidate->post_author);
+           $store=function_exists('wcfm_get_vendor_store_name')?wcfm_get_vendor_store_name($candidate->post_author):'';
+           $who=remove_accents(strtolower(($owner?$owner->user_login.' '.$owner->display_name.' '.$owner->user_nicename:'').' '.$store));
+           echo 'PRODUCT_CANDIDATE '.wp_json_encode(['id'=>$candidate->ID,'slug'=>$candidate->post_name,'title'=>$candidate->post_title,'vendor'=>$store,'vendor_id'=>$candidate->post_author])."\n";
+           if(strpos($who,'hidalgo')!==false||$candidate->post_name==='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra')$candidates[]=$candidate;
+          }
+          if(count($candidates)!==1)throw new RuntimeException('Expected exactly one Hidalgo DOP paleta; found '.count($candidates));
+          $post=$candidates[0];
           $p=wc_get_product($post->ID);if(!$p||!$p->is_type('variable'))throw new RuntimeException('Not variable');
           $matches=[];
           foreach($p->get_children() as $id){
