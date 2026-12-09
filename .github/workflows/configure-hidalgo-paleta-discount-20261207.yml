@@ -19,81 +19,41 @@ jobs:
       USER: ${{ secrets.STAGING_USER }}
       SSHPASS: ${{ secrets.STAGING_PASSWORD }}
     steps:
-      - name: Configure only exact variation; require verified stock cap
+      - name: Read-only audit of actual weight and YITH format metadata
         shell: bash
         run: |
           set -Eeuo pipefail
           cat > /tmp/emdo-hidalgo-paleta.php <<'PHP'
           <?php
-          if(!defined('WP_CLI')||!WP_CLI||!class_exists('WC_Product_Variation'))throw new RuntimeException('WooCommerce required');
+          if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_get_product'))throw new RuntimeException('WooCommerce required');
           if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
           global $wpdb;
-          $candidates=[];
-          foreach(get_posts(['post_type'=>'product','post_status'=>'publish','posts_per_page'=>-1,'s'=>'paleta','suppress_filters'=>true]) as $candidate){
-           $n=remove_accents(strtolower($candidate->post_title));
-           if(strpos($n,'paleta')===false||strpos($n,'bellota')===false||strpos($n,'100')===false||strpos($n,'dop')===false||strpos($n,'pedroches')===false)continue;
-           $owner=get_userdata($candidate->post_author);
-           $store=function_exists('wcfm_get_vendor_store_name')?wcfm_get_vendor_store_name($candidate->post_author):'';
-           $who=remove_accents(strtolower(($owner?$owner->user_login.' '.$owner->display_name.' '.$owner->user_nicename:'').' '.$store));
-           echo 'PRODUCT_CANDIDATE '.wp_json_encode(['id'=>$candidate->ID,'slug'=>$candidate->post_name,'title'=>$candidate->post_title,'vendor'=>$store,'vendor_id'=>$candidate->post_author])."\n";
-           if(strpos($who,'hidalgo')!==false&&$candidate->post_name==='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra')$candidates[]=$candidate;
-          }
-          if(count($candidates)!==1)throw new RuntimeException('Expected exactly one Hidalgo DOP paleta; found '.count($candidates));
-          $post=$candidates[0];
-          $p=wc_get_product($post->ID);if(!$p||!$p->is_type('variable'))throw new RuntimeException('Not variable');
-          if((int)$p->get_id()!==4199)throw new RuntimeException('Unexpected product ID');
-          $matches=[];
-          $target='4,5-5 Kg cortado a cuchillo+huesos+taquitos';
-          $normalise=static function($s){
-           $s=remove_accents(strtolower(rawurldecode((string)$s)));
-           return preg_replace('/[^a-z0-9]+/','',$s);
-          };
-          foreach($p->get_children() as $id){
-           $v=wc_get_product($id);if(!$v||!$v->is_type('variation')||(int)$v->get_parent_id()!==4199)continue;
-           $attrs=$v->get_variation_attributes();$labels=[];$exact=false;$blank=false;
-           foreach($attrs as $key=>$value){
-            if($value===''){$blank=true;continue;}
-            $tax=preg_replace('/^attribute_/','',$key);
-            $term=taxonomy_exists($tax)?get_term_by('slug',$value,$tax):false;
-            $label=$term&&!is_wp_error($term)?$term->name:$value;
-            $labels[$key]=$label;
-            if($normalise($label)===$normalise($target)||$normalise($value)===$normalise(sanitize_title($target)))$exact=true;
+          $p=wc_get_product(4199);$v=wc_get_product(4203);
+          if(!$p||!$v||$p->get_slug()!=='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra'||(int)$v->get_parent_id()!==4199||$v->get_attribute('pa_tamano')!=='4,5-5 Kg')throw new RuntimeException('Target identity mismatch');
+          echo 'TARGET '.wp_json_encode(['parent'=>4199,'variation'=>4203,'attrs'=>$v->get_variation_attributes(),'price'=>$v->get_price(),'stock'=>$v->get_stock_quantity(),'stock_managed'=>$v->get_manage_stock('edit'),'parent_stock'=>$p->get_stock_quantity(),'parent_managed'=>$p->get_manage_stock('edit'),'backorders'=>$v->get_backorders(),'status'=>$v->get_stock_status()],JSON_UNESCAPED_UNICODE)."\n";
+          $bt=$wpdb->prefix.'yith_wapo_blocks';$at=$wpdb->prefix.'yith_wapo_addons';$rt=$wpdb->prefix.'yith_wapo_blocks_assoc';
+          $ids=array_merge([4199],$p->get_children());
+          $assoc=$wpdb->get_results("SELECT rule_id,object,type FROM $rt",ARRAY_A);
+          foreach($wpdb->get_results("SELECT * FROM $bt WHERE visibility=1",ARRAY_A) as $block){
+           $bid=(int)$block['id'];$bs=maybe_unserialize($block['settings']);$rules=$bs['rules']??[];
+           $refs=array_map('intval',(array)($rules['show_in_products']??[]));
+           foreach($assoc as $a)if((int)$a['rule_id']===$bid&&$a['type']==='product')$refs[]=(int)$a['object'];
+           if(!array_intersect($ids,$refs))continue;
+           echo 'BLOCK '.wp_json_encode(['id'=>$bid,'name'=>$block['name'],'refs'=>array_values(array_unique($refs)),'association'=>$block['product_association']],JSON_UNESCAPED_UNICODE)."\n";
+           foreach($wpdb->get_results($wpdb->prepare("SELECT * FROM $at WHERE block_id=%d AND visibility=1",$bid),ARRAY_A) as $a){
+            $o=maybe_unserialize($a['options']);$st=maybe_unserialize($a['settings']);
+            echo 'ADDON '.wp_json_encode(['id'=>$a['id'],'block'=>$bid,'title'=>$st['title']??null,'type'=>$st['type']??null,'labels'=>$o['label']??[],'enabled'=>$o['addon_enabled']??[],'price'=>$o['price']??[]],JSON_UNESCAPED_UNICODE)."\n";
            }
-           echo 'VARIATION '.wp_json_encode(['id'=>$id,'attributes'=>$attrs,'labels'=>$labels,'status'=>$v->get_status(),'stock'=>$v->get_stock_quantity(),'price'=>$v->get_price()],JSON_UNESCAPED_UNICODE)."\n";
-           if($exact&&!$blank&&$v->get_status()==='publish')$matches[]=$v;
           }
-          if(count($matches)!==1)throw new RuntimeException('Expected one matching variation; got '.count($matches));
-          $v=$matches[0];$vid=$v->get_id();
-          echo 'TARGET '.wp_json_encode(['parent'=>$p->get_id(),'variation'=>$vid,'attrs'=>$v->get_variation_attributes(),'price'=>$v->get_price(),'stock'=>$v->get_stock_quantity(),'manage_stock'=>$v->get_manage_stock('edit'),'backorders'=>$v->get_backorders(),'status'=>$v->get_stock_status()],JSON_UNESCAPED_UNICODE)."\n";
-          if(!$v->is_purchasable())throw new RuntimeException('Not purchasable');
-          foreach(['woo-discount-rules/woo-discount-rules.php','woo-discount-rules-pro/woo-discount-rules-pro.php'] as $plugin)if(!in_array($plugin,(array)get_option('active_plugins',[]),true))throw new RuntimeException('Plugin inactive');
-          $table=$wpdb->prefix.'wdr_rules';$rows=$wpdb->get_results("SELECT * FROM ".$table." ORDER BY id",ARRAY_A);
-          if(!$rows)throw new RuntimeException('Rule table missing');
-          $title='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';$base=null;
-          foreach($rows as $row){
-           if((int)$row['id']===16)$base=$row;
-           if($row['title']===$title&&empty($row['deleted'])){echo 'EXISTING '.wp_json_encode(['id'=>$row['id'],'enabled'=>$row['enabled'],'filters'=>$row['filters'],'adjustment'=>$row['cart_adjustments']])."\n";exit;}
+          $row=$wpdb->get_row("SELECT * FROM ".$wpdb->prefix."wdr_rules WHERE id=16",ARRAY_A);
+          echo 'RULE_TEMPLATE '.wp_json_encode(array_intersect_key((array)$row,array_flip(['id','title','discount_type','apply_to','filters','conditions','cart_adjustments','product_adjustments','enabled'])),JSON_UNESCAPED_UNICODE)."\n";
+          $file=WP_PLUGIN_DIR.'/woo-discount-rules/v2/App/Controllers/DiscountCalculator.php';
+          if(is_readable($file)){
+           $lines=file($file);
+           foreach($lines as $i=>$line)if(strpos($line,"'advanced_woo_discount_rules_fee_values'")!==false){echo "WDR_FEE_HOOK\n";echo implode('',array_slice($lines,max(0,$i-15),31));}
           }
-          if(!$base)throw new RuntimeException('Previous native rule missing');
-          $adj=json_decode($base['cart_adjustments'],true);
-          if(!is_array($adj)||($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==2.5)throw new RuntimeException('Template changed');
-          if(!empty(json_decode((string)$base['conditions'],true)))throw new RuntimeException('Template conditions not empty');
-          $stock_ok=$v->get_manage_stock('edit')===true&&(int)$v->get_stock_quantity()>0&&(int)$v->get_stock_quantity()<=10&&$v->get_backorders()==='no'&&$v->is_in_stock();
-          $new=$base;unset($new['id']);
-          $new['title']=$title;$new['enabled']=0;$new['deleted']=0;$new['exclusive']=0;
-          $new['priority']=1+max(array_map(function($r){return (int)$r['priority'];},$rows));
-          $new['filters']=wp_json_encode((object)['1'=>['type'=>'products','method'=>'in_list','value'=>[(string)$vid],'product_variants'=>[(int)$vid],'product_variants_for_sale_badge'=>[]]]);
-          $adj['value']='5';$adj['label']='5% extra Hidalgo de la Jara';$new['cart_adjustments']=wp_json_encode($adj);
-          foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum'] as $k)if(array_key_exists($k,$new))$new[$k]=is_numeric($base[$k])?'0':($base[$k]===null?null:'');
-          foreach(['created_on','modified_on'] as $k)if(isset($new[$k]))$new[$k]=is_numeric($base[$k])?time():current_time('mysql');
-          if($wpdb->insert($table,$new)!==1)throw new RuntimeException('Insert failed: '.$wpdb->last_error);
-          $rid=(int)$wpdb->insert_id;
-          $after=$wpdb->get_row($wpdb->prepare("SELECT * FROM ".$table." WHERE id=%d",$rid),ARRAY_A);
-          if(!$after||json_decode($after['filters'],true)!==json_decode($new['filters'],true)||json_decode($after['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true)||(int)$after['enabled']!==0)throw new RuntimeException('Saved rule verification failed');
-          echo 'RULE_CREATED '.wp_json_encode(['id'=>$rid,'enabled'=>0,'stock_cap_verified'=>$stock_ok,'filters'=>json_decode($after['filters'],true),'adjustment'=>json_decode($after['cart_adjustments'],true),'discount_type'=>$after['discount_type'],'apply_to'=>$after['apply_to']])."\n";
-          if(!$stock_ok){echo "STOCK_CAP_NOT_VERIFIED; saved disabled; existing stock and rules unchanged\n";exit;}
-          if($wpdb->update($table,['enabled'=>1],['id'=>$rid,'enabled'=>0])!==1)throw new RuntimeException('Enable failed');
-          echo "RULE_ENABLED id=$rid variation=$vid\n";
+          foreach((array)get_option('active_plugins',[]) as $plug)if(strpos($plug,'yith-woocommerce')!==false&&preg_match('/product.add|advanced.product/i',$plug))echo 'YITH_PLUGIN '.$plug."\n";
+          echo "AUDIT_COMPLETE\n";
           PHP
           php -l /tmp/emdo-hidalgo-paleta.php
           sudo apt-get update -qq
@@ -107,4 +67,4 @@ jobs:
           sshpass -e scp -P "$SSH_PORT" /tmp/emdo-hidalgo-paleta.php "$USER@$HOST:$REMOTE"
           trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
           sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file '$REMOTE' --path='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
-          grep -Eq '^RULE_ENABLED |^EXISTING .*"enabled":"?1"?[,}]' /tmp/emdo-hidalgo-paleta-report.txt
+          grep -q '^AUDIT_COMPLETE' /tmp/emdo-hidalgo-paleta-report.txt
