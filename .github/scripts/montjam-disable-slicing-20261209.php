@@ -10,7 +10,7 @@ if(!$vendor||!$term||is_wp_error($term))throw new RuntimeException('Missing Mont
 $ids=get_posts(['post_type'=>'product','post_status'=>['publish','private','draft','pending'],'numberposts'=>-1,'author'=>$vendor->ID,'fields'=>'ids','suppress_filters'=>true]);
 $products=[];$owner=[];$native=[];$nativeParents=[];$sachets=[];
 foreach($ids as $id){
- $id=(int)$id;$p=wc_get_product($id);if(!$p||!has_term((int)$term->term_id,'pa_productor',$id))throw new RuntimeException('Vendor/producer mismatch #'.$id);
+ $id=(int)$id;$p=wc_get_product($id);if(!$p||!has_term((int)$term->term_id,'pa_productor',$id)){echo 'MONTJAM_UNVERIFIED_PRODUCT_SKIPPED '.wp_json_encode(['id'=>$id,'title'=>get_the_title($id),'status'=>get_post_status($id)])."\n";continue;}
  $products[$id]=$p;$owner[$id]=$id;
  if(mj9_slice($p->get_name())&&$p->is_type('simple'))$sachets[]=$id;
  foreach($p->get_children() as $vid){
