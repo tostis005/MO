@@ -103,7 +103,7 @@ jobs:
           $new['priority']=1+max(array_map(fn($r)=>(int)$r['priority'],$rows));
           $new['filters']=wp_json_encode((object)['1'=>['type'=>'products','method'=>'in_list','value'=>['4203'],'product_variants'=>[4203],'product_variants_for_sale_badge'=>[]]]);
           $adj['value']='5';$adj['label']='5% extra Hidalgo de la Jara';$new['cart_adjustments']=wp_json_encode($adj);
-          foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum'] as $k)if(array_key_exists($k,$new))$new[$k]=is_numeric($base[$k])?'0':($base[$k]===null?null:'');
+          foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum','rule_language'] as $k)if(array_key_exists($k,$new))$new[$k]=null;
           foreach(['created_on','modified_on'] as $k)if(isset($new[$k]))$new[$k]=is_numeric($base[$k])?time():current_time('mysql');
           $guard=getenv('EMDO_HIDALGO_GUARD_FILE');$target=WPMU_PLUGIN_DIR.'/emdo-hidalgo-paleta-promo-20261209.php';
           if(!is_readable($guard))throw new RuntimeException('Guard source missing');
@@ -127,6 +127,8 @@ jobs:
           if($existing){
            if(json_decode($existing['filters'],true)!==json_decode($new['filters'],true)||json_decode($existing['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true))throw new RuntimeException('Existing rule differs');
            $rid=(int)$existing['id'];
+           echo 'EXISTING_LIMITS '.wp_json_encode(array_intersect_key($existing,array_flip(['date_from','date_to','usage_limits','used_limits','rule_language','max_discount_sum','enabled'])))."\n";
+           if($wpdb->update($table,array_intersect_key($new,array_flip(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum','rule_language'])),['id'=>$rid])===false)throw new RuntimeException('Reset copied promotion limits failed');
           }else{
            if($wpdb->insert($table,$new)!==1)throw new RuntimeException('Rule insert failed: '.$wpdb->last_error);
            $rid=(int)$wpdb->insert_id;
@@ -140,6 +142,8 @@ jobs:
           if((int)$row['enabled']!==1&&$wpdb->update($table,['enabled'=>1],['id'=>$rid,'enabled'=>0])!==1)throw new RuntimeException('Enable failed');
           if((int)$wpdb->get_var($wpdb->prepare("SELECT enabled FROM ".$table." WHERE id=%d",$rid))!==1)throw new RuntimeException('Enable readback failed');
           wp_cache_flush();
+          $active=\Wdr\App\Models\DBTable::getRules(null,null,null,false);
+          if(!is_array($active)||!in_array($rid,array_map(fn($r)=>(int)$r->id,$active),true))throw new RuntimeException('Rule absent from Flycart active frontend rules');
           echo 'RULE_ENABLED '.wp_json_encode(['id'=>$rid,'variation'=>4203,'addon'=>3,'option'=>1,'discount'=>5,'native_positive'=>11.25,'negative_tests'=>5,'stock_managed'=>$v->get_manage_stock('edit'),'stock'=>$v->get_stock_quantity()])."\n";
           PHP
           cat > /tmp/emdo-hidalgo-test.php <<'PHP'
@@ -159,6 +163,7 @@ jobs:
            if(!$key)throw new RuntimeException('Test cart add failed '.$vid.'/'.$option);
            $keys[$key]=[$vid,$option,$quantity];
           }
+          $cart->calculate_totals();
           $cart->calculate_totals();
           $report=[];$ok=true;
           foreach($cart->get_cart() as $key=>$item){
