@@ -1,0 +1,81 @@
+name: Save Hidalgo Christmas and oranges campaign draft only
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fluentcrm-hidalgo-navidad-hidalgo-draft-20261209.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-hidalgo-navidad-hidalgo-draft-only
+  cancel-in-progress: false
+jobs:
+  save-draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Save unscheduled FluentCRM draft without sending
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > /tmp/hidalgo-draft.php <<'PHP'
+          <?php
+          if (!defined('WP_CLI') || !WP_CLI) throw new RuntimeException('WP CLI required');
+          if (!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)), ['elmercadodeorigen.com','www.elmercadodeorigen.com'], true)) throw new RuntimeException('Wrong site');
+          $class = '\FluentCrm\App\Models\Campaign';
+          if (!class_exists($class)) throw new RuntimeException('FluentCRM unavailable');
+          $title = 'Navidad · Hidalgo de la Jara 12% + 5% extra · Naranjas 10% · 09/12/2026';
+          $subject = 'Navidad con Hidalgo de la Jara: 12 % + 5 % extra y 10 % de descuento en naranjas';
+          $preheader = '12 % con HIDALGO12 y un 5 % extra en 10 paletas y 10 jamones DOP a cuchillo. Además, 10 % de descuento en naranjas.';
+          $html = trim(file_get_contents($args[0]));
+          if (strlen($html)<4000 || !str_contains($html,'##crm.unsubscribe_url##')) throw new RuntimeException('HTML validation');
+          $existing=$class::where('title',$title)->first();
+          if ($existing && (string)$existing->status!=='draft') throw new RuntimeException('Existing campaign is not a draft');
+          $admins=get_users(['role'=>'administrator','orderby'=>'ID','order'=>'ASC','number'=>30]);
+          $admin=null; foreach($admins as $u){if(user_can($u,'fcrm_manage_emails') || user_can($u,'manage_options')){$admin=$u;break;}}
+          if(!$admin) throw new RuntimeException('Administrator unavailable');
+          wp_set_current_user((int)$admin->ID);
+          function emdo_hidalgo_draft_request($method,$route,$params){
+           $request=new WP_REST_Request($method,$route);$request->set_body_params($params);
+           $response=rest_do_request($request);
+           if(is_wp_error($response) || $response->get_status()>=400)throw new RuntimeException('FluentCRM REST draft operation failed');
+           return $response->get_data();
+          }
+          if(!$existing){
+           emdo_hidalgo_draft_request('POST','/fluent-crm/v2/campaigns',['title'=>$title,'design_template'=>'raw_html']);
+           $existing=$class::where('title',$title)->first();
+          }
+          if(!$existing || (string)$existing->status!=='draft')throw new RuntimeException('Could not create draft');
+          $id=(int)$existing->id;
+          emdo_hidalgo_draft_request('PUT','/fluent-crm/v2/campaigns/'.$id,['title'=>$title,'design_template'=>'raw_html','email_subject'=>$subject,'email_pre_header'=>$preheader,'email_body'=>$html]);
+          $check=$class::find($id);
+          if(!$check || (string)$check->status!=='draft' || (string)$check->email_subject!==$subject || trim((string)$check->email_body)!==$html)throw new RuntimeException('Draft verification failed');
+          echo 'HIDALGO_DRAFT_SAVED id='.$id.' status=draft'."\n";
+          PHP
+          cat > /tmp/hidalgo-draft.html <<'HTML'
+          <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ofertas de Navidad · El Mercado de Origen</title></head><body style="margin:0;padding:0;background:#e4efed;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden">12 % con HIDALGO12 y un 5 % extra en 10 paletas y 10 jamones DOP a cuchillo. Además, 10 % de descuento en naranjas.</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e4efed"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#f5f8f7;border-radius:8px;overflow:hidden"><tr><td align="center" style="padding:20px"><a href="https://www.elmercadodeorigen.com/"><img src="https://www.elmercadodeorigen.com/wp-content/uploads/2021/03/Logo-sin-fondo-150x150.jpg" alt="El Mercado de Origen" width="90" style="display:block;width:90px;height:auto;border:0"></a></td></tr><tr><td align="center" style="padding:34px 22px;background:#18384a;color:#fff"><p style="font-size:12px;letter-spacing:2px;color:#fce4bc;font-weight:bold;margin:0 0 12px">ESPECIAL NAVIDAD · HIDALGO DE LA JARA</p><h1 style="font:normal 36px/1.15 Georgia,serif;color:#fff;margin:0 0 16px">Esta Navidad, disfruta del mejor ibérico</h1><p style="font-size:19px;font-weight:bold;color:#fce4bc;margin:0 0 14px">12 % de descuento + 5 % adicional en piezas seleccionadas</p><p style="font-size:16px;line-height:1.65;margin:0 0 22px">Si estás pensando en disfrutar de un buen jamón o una paleta estas fiestas, tenemos una promoción especial de Hidalgo de la Jara. Seleccionamos unas piezas DOP Los Pedroches de bellota 100 % ibéricas, listas para disfrutar loncheadas a cuchillo.</p><a href="https://www.elmercadodeorigen.com/tienda/hidalgo-de-la-jara/" style="display:inline-block;background:#fce4bc;color:#18384a;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Descubrir Hidalgo de la Jara &rarr;</a></td></tr><tr><td style="padding:20px 20px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e2efea;border:1px solid #cbdcda;border-radius:8px"><tr><td align="center" style="padding:25px 16px"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#205a60;margin:0 0 8px">TU CUPÓN DE DESCUENTO</p><p style="font-size:40px;font-weight:bold;line-height:1.1;color:#18384a;margin:0 0 12px">12 % de descuento</p><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0 0 12px">Introduce el cupón al realizar tu pedido de Hidalgo de la Jara:</p><span style="display:inline-block;background:#fff;color:#18384a;border:1px dashed #205a60;padding:11px 20px;font-size:21px;font-weight:bold;letter-spacing:1px;border-radius:5px">HIDALGO12</span></td></tr></table></td></tr><tr><td align="center" style="padding:29px 24px 20px"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#986128;margin:0 0 8px">OFERTA LIMITADA · 10 PALETAS Y 10 JAMONES</p><h2 style="font:normal 29px/1.2 Georgia,serif;color:#18384a;margin:0 0 10px">Y además, un 5 % extra</h2><p style="font-size:16px;line-height:1.65;color:#243b46;margin:0">En las siguientes piezas, exclusivamente <strong>loncheadas a cuchillo</strong>, disfruta de un <strong>5 % de descuento adicional que se aplica automáticamente en el carrito</strong>. No necesitas introducir otro cupón.</p></td></tr><tr><td style="padding:0 20px 14px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border:1px solid #cbdcda;border-radius:8px"><tr><td style="padding:22px;text-align:center"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#986128;margin:0 0 8px">SOLO 10 UNIDADES</p><h3 style="font:normal 25px/1.2 Georgia,serif;color:#18384a;margin:0 0 10px">Paleta de bellota 100 % ibérica DOP Los Pedroches</h3><p style="font-size:21px;font-weight:bold;color:#205a60;margin:0 0 10px">4,5–5 kg</p><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0 0 18px">Solo loncheada a cuchillo, con huesos y taquitos.</p><a href="https://www.elmercadodeorigen.com/producto/paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra/" style="display:inline-block;background:#18384a;color:#fff;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Ver paleta &rarr;</a></td></tr></table></td></tr><tr><td style="padding:0 20px 14px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border:1px solid #cbdcda;border-radius:8px"><tr><td style="padding:22px;text-align:center"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#986128;margin:0 0 8px">SOLO 10 UNIDADES</p><h3 style="font:normal 25px/1.2 Georgia,serif;color:#18384a;margin:0 0 10px">Jamón de bellota 100 % ibérico DOP Los Pedroches</h3><p style="font-size:21px;font-weight:bold;color:#205a60;margin:0 0 10px">7,5–8 kg</p><p style="font-size:15px;line-height:1.6;color:#243b46;margin:0 0 18px">Solo loncheado a cuchillo, en redondo o rectangular, con huesos y taquitos.</p><a href="https://www.elmercadodeorigen.com/producto/jamon-de-bellota-100-iberico-con-dop-los-pedroches-brida-negra/" style="display:inline-block;background:#18384a;color:#fff;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Ver jamón &rarr;</a></td></tr></table></td></tr><tr><td align="center" style="padding:4px 24px 24px;color:#405760;font-size:13px;line-height:1.6">Oferta limitada a las unidades indicadas, hasta agotar existencias.</td></tr><tr><td style="padding:0 20px 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff1dc;border:1px solid #ebc78d;border-radius:8px"><tr><td align="center" style="padding:25px 18px"><p style="font-size:12px;letter-spacing:1.5px;font-weight:bold;color:#8b4817;margin:0 0 8px">TAMBIÉN DE TEMPORADA</p><h2 style="font:normal 27px/1.2 Georgia,serif;color:#18384a;margin:0 0 10px">🍊 Nuestras naranjas Navelina</h2><p style="font-size:16px;line-height:1.65;color:#243b46;margin:0 0 12px">Recuerda que ya están de vuelta las naranjas de siempre. Disfruta de la nueva temporada con un</p><p style="font-size:36px;font-weight:bold;line-height:1.1;color:#a94d0b;margin:0 0 12px">10 % de descuento</p><span style="display:inline-block;background:#fff;color:#18384a;border:1px dashed #b86a25;padding:11px 20px;font-size:21px;font-weight:bold;letter-spacing:1px;border-radius:5px">EMDONARANJAS</span><div style="padding-top:18px"><a href="https://www.elmercadodeorigen.com/categoria-producto/naranjas/" style="display:inline-block;background:#18384a;color:#fff;font-weight:bold;text-decoration:none;padding:14px 22px;border-radius:5px;font-size:15px">Comprar naranjas &rarr;</a></div></td></tr></table></td></tr><tr><td align="center" style="padding:24px;background:#e2efea;color:#18384a"><h2 style="font:normal 25px Georgia,serif;margin:0 0 10px">Club EMDO</h2><p style="font-size:15px;line-height:1.6;margin:0">Acumula el 1 % de cashback habitual en tu monedero al comprar con tu cuenta.</p></td></tr><tr><td align="center" style="background:#18384a;color:#fff;padding:26px 22px"><h2 style="font:normal 26px Georgia,serif;margin:0 0 12px">Disfruta de lo bueno, desde el origen</h2><p style="font-size:15px;margin:18px 0 12px">Síguenos también en nuestros canales:</p><a href="https://whatsapp.com/channel/0029VbE9YBkIN9iuvrocPb3x" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:12px 18px;border-radius:5px;font-size:15px">WhatsApp</a> &nbsp; <a href="https://t.me/elmercadodeorigen" style="display:inline-block;background:#d7efe6;color:#18384a;font-weight:bold;text-decoration:none;padding:12px 18px;border-radius:5px;font-size:15px">Telegram</a></td></tr><tr><td align="center" style="padding:20px;color:#405760;font-size:12px;line-height:1.7">Consulta precios, condiciones y disponibilidad en nuestra web.<br>El Mercado de Origen · <a href="https://www.elmercadodeorigen.com/" style="color:#234b60">elmercadodeorigen.com</a><br><a href="##crm.unsubscribe_url##" style="color:#234b60">Date de baja</a> · <a href="##crm.manage_subscription_url##" style="color:#234b60">Gestionar suscripción</a></td></tr></table></td></tr></table></body></html>
+          HTML
+          php -l /tmp/hidalgo-draft.php
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"
+          if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          STAGE="/tmp/emdo-hidalgo-navidad-hidalgo-draft-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "install -d -m 0700 '$STAGE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/hidalgo-draft.php /tmp/hidalgo-draft.html "$USER@$HOST:$STAGE/"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "bash -s -- '$STAGE'" <<'REMOTE' | tee /tmp/hidalgo-draft-result.txt
+          set -Eeuo pipefail
+          STAGE="$1"
+          trap 'rm -rf "$STAGE"' EXIT
+          ROOT='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file "$STAGE/hidalgo-draft.php" "$STAGE/hidalgo-draft.html" --path="$ROOT" --allow-root
+          REMOTE
+          grep -Eq '^HIDALGO_DRAFT_SAVED id=[0-9]+ status=draft' /tmp/hidalgo-draft-result.txt
