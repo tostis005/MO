@@ -19,43 +19,175 @@ jobs:
       USER: ${{ secrets.STAGING_USER }}
       SSHPASS: ${{ secrets.STAGING_PASSWORD }}
     steps:
-      - name: Read-only audit of actual weight and YITH format metadata
+      - name: Install narrowly scoped native Discount Rules promotion and verify mixed cart
         shell: bash
         run: |
           set -Eeuo pipefail
+          cat > /tmp/emdo-hidalgo-guard.php <<'PHP'
+          <?php
+          /**
+           * Plugin Name: EMDO Hidalgo paleta knife-cut discount guard
+           * Description: Restrict the dedicated Flycart rule and virtual coupon to YITH format 3/1 on variation 4203.
+           */
+          if(!defined('ABSPATH'))exit;
+          function emdo_hidalgo_promo_item_20261209($item){
+           if(!is_array($item)||(int)($item['product_id']??0)!==4199||(int)($item['variation_id']??0)!==4203||!class_exists('YITH_WAPO'))return false;
+           $product=$item['data']??null;
+           if(!$product instanceof WC_Product_Variation||(int)$product->get_id()!==4203||(int)$product->get_parent_id()!==4199)return false;
+           static $valid=null;
+           if($valid===null){
+            global $wpdb;
+            $row=$wpdb->get_row("SELECT options,visibility FROM ".$wpdb->prefix."yith_wapo_addons WHERE id=3",ARRAY_A);
+            $o=$row?maybe_unserialize($row['options']):[];
+            $valid=$row&&(int)$row['visibility']===1&&($o['label'][1]??'')==='Loncheado a cuchillo+huesos+taquitos'&&($o['addon_enabled'][1]??'')==='yes';
+           }
+           if(!$valid)return false;
+           $selected=[];
+           foreach((array)($item['yith_wapo_options']??[]) as $group){
+            if(!is_array($group))continue;
+            foreach($group as $key=>$value){
+             if(is_array($value)){if(count($value)!==1||!isset($value[0]))continue;$value=$value[0];}
+             if(!is_scalar($value)||$value==='')continue;
+             $ids=YITH_WAPO::get_instance()->split_addon_and_option_ids((string)$key,(string)$value);
+             if((string)($ids['addon_id']??'')==='3')$selected[]=(string)($ids['option_id']??'');
+            }
+           }
+           return $selected===['1'];
+          }
+          function emdo_hidalgo_promo_rule_20261209($rule){
+           return is_object($rule)&&method_exists($rule,'getTitle')&&$rule->getTitle()==='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';
+          }
+          function emdo_hidalgo_promo_coupon_20261209($code){
+           return is_string($code)&&wc_format_coupon_code($code)===wc_format_coupon_code('5% extra Hidalgo de la Jara');
+          }
+          add_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule',static function($allow,$is_cart,$rule,$product,$item){
+           if(!emdo_hidalgo_promo_rule_20261209($rule))return $allow;
+           return $allow&&$is_cart&&emdo_hidalgo_promo_item_20261209($item);
+          },PHP_INT_MAX,5);
+          // Flycart normally converts its cart adjustment into a percentage using
+          // the parent product subtotal. With different YITH choices on that same
+          // parent, force the dedicated coupon to the intended 5% and exact line.
+          add_filter('woocommerce_get_shop_coupon_data',static function($data,$code){
+           if(!emdo_hidalgo_promo_coupon_20261209($code)||!is_array($data))return $data;
+           $cart=function_exists('WC')&&WC()->cart?WC()->cart->get_cart():[];
+           if(!array_filter($cart,'emdo_hidalgo_promo_item_20261209'))return false;
+           $data['amount']=5;$data['discount_type']='percent';$data['product_ids']=[4199];
+           return $data;
+          },PHP_INT_MAX,2);
+          add_filter('woocommerce_coupon_is_valid_for_product',static function($valid,$product,$coupon,$values){
+           if(!$coupon instanceof WC_Coupon||!emdo_hidalgo_promo_coupon_20261209($coupon->get_code()))return $valid;
+           return $valid&&emdo_hidalgo_promo_item_20261209($values);
+          },PHP_INT_MAX,4);
+          PHP
           cat > /tmp/emdo-hidalgo-paleta.php <<'PHP'
           <?php
           if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_get_product'))throw new RuntimeException('WooCommerce required');
           if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
           global $wpdb;
           $p=wc_get_product(4199);$v=wc_get_product(4203);
-          if(!$p||!$v||$p->get_slug()!=='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra'||(int)$v->get_parent_id()!==4199||$v->get_attribute('pa_tamano')!=='4,5-5 Kg')throw new RuntimeException('Target identity mismatch');
-          echo 'TARGET '.wp_json_encode(['parent'=>4199,'variation'=>4203,'attrs'=>$v->get_variation_attributes(),'price'=>$v->get_price(),'stock'=>$v->get_stock_quantity(),'stock_managed'=>$v->get_manage_stock('edit'),'parent_stock'=>$p->get_stock_quantity(),'parent_managed'=>$p->get_manage_stock('edit'),'backorders'=>$v->get_backorders(),'status'=>$v->get_stock_status()],JSON_UNESCAPED_UNICODE)."\n";
-          $bt=$wpdb->prefix.'yith_wapo_blocks';$at=$wpdb->prefix.'yith_wapo_addons';$rt=$wpdb->prefix.'yith_wapo_blocks_assoc';
-          $ids=array_merge([4199],$p->get_children());
-          $assoc=$wpdb->get_results("SELECT rule_id,object,type FROM $rt",ARRAY_A);
-          foreach($wpdb->get_results("SELECT * FROM $bt WHERE visibility=1",ARRAY_A) as $block){
-           $bid=(int)$block['id'];$bs=maybe_unserialize($block['settings']);$rules=$bs['rules']??[];
-           $refs=array_map('intval',(array)($rules['show_in_products']??[]));
-           foreach($assoc as $a)if((int)$a['rule_id']===$bid&&$a['type']==='product')$refs[]=(int)$a['object'];
-           if(!array_intersect($ids,$refs))continue;
-           echo 'BLOCK '.wp_json_encode(['id'=>$bid,'name'=>$block['name'],'refs'=>array_values(array_unique($refs)),'association'=>$block['product_association']],JSON_UNESCAPED_UNICODE)."\n";
-           foreach($wpdb->get_results($wpdb->prepare("SELECT * FROM $at WHERE block_id=%d AND visibility=1",$bid),ARRAY_A) as $a){
-            $o=maybe_unserialize($a['options']);$st=maybe_unserialize($a['settings']);
-            echo 'ADDON '.wp_json_encode(['id'=>$a['id'],'block'=>$bid,'title'=>$st['title']??null,'type'=>$st['type']??null,'labels'=>$o['label']??[],'enabled'=>$o['addon_enabled']??[],'price'=>$o['price']??[]],JSON_UNESCAPED_UNICODE)."\n";
-           }
+          if(!$p||!$v||$p->get_slug()!=='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra'||(int)$v->get_parent_id()!==4199||$v->get_attribute('pa_tamano')!=='4,5-5 Kg'||!$v->is_purchasable())throw new RuntimeException('Target identity mismatch');
+          $file=WP_PLUGIN_DIR.'/woo-discount-rules/v2/App/Helpers/Rule.php';
+          if(!is_readable($file)||strpos(file_get_contents($file),'advanced_woo_discount_rules_do_process_discounts_of_each_rule')===false||!class_exists('\Wdr\App\Helpers\Rule'))throw new RuntimeException('Required Flycart hook unavailable');
+          $title='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';
+          $table=$wpdb->prefix.'wdr_rules';$rows=$wpdb->get_results("SELECT * FROM ".$table." ORDER BY id",ARRAY_A);
+          $base=null;$existing=null;
+          foreach($rows as $row){
+           if((int)$row['id']===16)$base=$row;
+           if($row['title']===$title&&empty($row['deleted'])){if($existing)throw new RuntimeException('Duplicate rules');$existing=$row;}
           }
-          $row=$wpdb->get_row("SELECT * FROM ".$wpdb->prefix."wdr_rules WHERE id=16",ARRAY_A);
-          echo 'RULE_TEMPLATE '.wp_json_encode(array_intersect_key((array)$row,array_flip(['id','title','discount_type','apply_to','filters','conditions','cart_adjustments','product_adjustments','enabled'])),JSON_UNESCAPED_UNICODE)."\n";
-          $file=WP_PLUGIN_DIR.'/woo-discount-rules/v2/App/Controllers/DiscountCalculator.php';
-          if(is_readable($file)){
-           $lines=file($file);
-           foreach($lines as $i=>$line)if(strpos($line,"'advanced_woo_discount_rules_fee_values'")!==false){echo "WDR_FEE_HOOK\n";echo implode('',array_slice($lines,max(0,$i-15),31));}
+          if(!$base||$base['discount_type']!=='wdr_cart_discount'||!empty(json_decode((string)$base['conditions'],true)))throw new RuntimeException('Native template not verified');
+          $adj=json_decode($base['cart_adjustments'],true);
+          if(!is_array($adj)||($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==2.5)throw new RuntimeException('Template changed');
+          $new=$base;unset($new['id']);
+          $new['title']=$title;$new['enabled']=0;$new['deleted']=0;$new['exclusive']=0;
+          $new['priority']=1+max(array_map(fn($r)=>(int)$r['priority'],$rows));
+          $new['filters']=wp_json_encode((object)['1'=>['type'=>'products','method'=>'in_list','value'=>['4203'],'product_variants'=>[4203],'product_variants_for_sale_badge'=>[]]]);
+          $adj['value']='5';$adj['label']='5% extra Hidalgo de la Jara';$new['cart_adjustments']=wp_json_encode($adj);
+          foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum'] as $k)if(array_key_exists($k,$new))$new[$k]=is_numeric($base[$k])?'0':($base[$k]===null?null:'');
+          foreach(['created_on','modified_on'] as $k)if(isset($new[$k]))$new[$k]=is_numeric($base[$k])?time():current_time('mysql');
+          $guard=getenv('EMDO_HIDALGO_GUARD_FILE');$target=WPMU_PLUGIN_DIR.'/emdo-hidalgo-paleta-promo-20261209.php';
+          if(!is_readable($guard))throw new RuntimeException('Guard source missing');
+          $source=file_get_contents($guard);
+          if(is_file($target)&&file_get_contents($target)!==$source)throw new RuntimeException('Unexpected existing guard file');
+          if(!is_dir(WPMU_PLUGIN_DIR)&&!wp_mkdir_p(WPMU_PLUGIN_DIR))throw new RuntimeException('MU directory missing');
+          if(!is_file($target)){
+           $tmp=tempnam(WPMU_PLUGIN_DIR,'emdo-hidalgo-');
+           if(file_put_contents($tmp,$source)!==strlen($source)||!chmod($tmp,0644)||!rename($tmp,$target))throw new RuntimeException('Install guard failed');
           }
-          foreach((array)get_option('active_plugins',[]) as $plug)if(strpos($plug,'yith-woocommerce')!==false&&preg_match('/product.add|advanced.product/i',$plug))echo 'YITH_PLUGIN '.$plug."\n";
-          echo "AUDIT_COMPLETE\n";
+          if(!function_exists('emdo_hidalgo_promo_item_20261209'))require $target;
+          if(!has_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule'))throw new RuntimeException('Guard hook missing');
+          $item=['product_id'=>4199,'variation_id'=>4203,'data'=>$v,'yith_wapo_options'=>[[3=>'1']]];
+          $whole=$item;$whole['yith_wapo_options']=[[3=>'0']];
+          $machine=$item;$machine['yith_wapo_options']=[[3=>'2']];
+          $boneless=$item;$boneless['yith_wapo_options']=[[3=>'3']];
+          $wrong=$item;$wrong['variation_id']=4206;$wrong['data']=wc_get_product(4206);
+          $missing=$item;unset($missing['yith_wapo_options']);
+          if(!emdo_hidalgo_promo_item_20261209($item))throw new RuntimeException('Positive guard test failed');
+          foreach([$whole,$machine,$boneless,$wrong,$missing] as $i)if(emdo_hidalgo_promo_item_20261209($i))throw new RuntimeException('Negative guard test failed');
+          if($existing){
+           if(json_decode($existing['filters'],true)!==json_decode($new['filters'],true)||json_decode($existing['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true))throw new RuntimeException('Existing rule differs');
+           $rid=(int)$existing['id'];
+          }else{
+           if($wpdb->insert($table,$new)!==1)throw new RuntimeException('Rule insert failed: '.$wpdb->last_error);
+           $rid=(int)$wpdb->insert_id;
+          }
+          $row=$wpdb->get_row($wpdb->prepare("SELECT * FROM ".$table." WHERE id=%d",$rid),ARRAY_A);
+          if(!$row||json_decode($row['filters'],true)!==json_decode($new['filters'],true)||json_decode($row['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true))throw new RuntimeException('Rule readback failed');
+          $r=new \Wdr\App\Helpers\Rule((object)$row,[]);
+          $positive=$r->calculateDiscount(225,1,$v,false,$item,'show_when_matched',true);
+          if(!is_array($positive)||abs((float)($positive[0]['discount_fee']??0)-11.25)>0.001)throw new RuntimeException('Native 5% calculation failed');
+          foreach([$whole,$machine,$boneless,$wrong,$missing] as $i)if($r->calculateDiscount(225,1,$i['data'],false,$i,'show_when_matched',true))throw new RuntimeException('Native negative calculation failed');
+          if((int)$row['enabled']!==1&&$wpdb->update($table,['enabled'=>1],['id'=>$rid,'enabled'=>0])!==1)throw new RuntimeException('Enable failed');
+          if((int)$wpdb->get_var($wpdb->prepare("SELECT enabled FROM ".$table." WHERE id=%d",$rid))!==1)throw new RuntimeException('Enable readback failed');
+          wp_cache_flush();
+          echo 'RULE_ENABLED '.wp_json_encode(['id'=>$rid,'variation'=>4203,'addon'=>3,'option'=>1,'discount'=>5,'native_positive'=>11.25,'negative_tests'=>5,'stock_managed'=>$v->get_manage_stock('edit'),'stock'=>$v->get_stock_quantity()])."\n";
           PHP
-          php -l /tmp/emdo-hidalgo-paleta.php
+          cat > /tmp/emdo-hidalgo-test.php <<'PHP'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_load_cart'))throw new RuntimeException('WC CLI required');
+          if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
+          if(!function_exists('emdo_hidalgo_promo_item_20261209'))throw new RuntimeException('Guard not loaded');
+          add_filter('woocommerce_is_cart','__return_true',PHP_INT_MAX);
+          wc_load_cart();
+          if(!WC()->cart)throw new RuntimeException('Cart unavailable');
+          $cart=WC()->cart;$cart->empty_cart(false);
+          $cases=[[4203,'1',2],[4203,'0',1],[4203,'2',1],[4203,'3',1],[4206,'1',1]];
+          $keys=[];
+          foreach($cases as [$vid,$option,$quantity]){
+           $v=wc_get_product($vid);
+           $key=$cart->add_to_cart(4199,$quantity,$vid,$v->get_variation_attributes(),['yith_wapo_options'=>[[3=>$option]]]);
+           if(!$key)throw new RuntimeException('Test cart add failed '.$vid.'/'.$option);
+           $keys[$key]=[$vid,$option,$quantity];
+          }
+          $cart->calculate_totals();
+          $report=[];$ok=true;
+          foreach($cart->get_cart() as $key=>$item){
+           if(!isset($keys[$key]))throw new RuntimeException('Unexpected cart item');
+           [$vid,$option,$quantity]=$keys[$key];
+           $subtotal=(float)$item['line_subtotal'];$total=(float)$item['line_total'];
+           $expected=$vid===4203&&$option==='1'?$subtotal*0.05:0;
+           $actual=$subtotal-$total;
+           $report[]=['variation'=>$vid,'option'=>$option,'quantity'=>$quantity,'subtotal'=>$subtotal,'total'=>$total,'discount'=>$actual,'expected'=>$expected,'eligible'=>emdo_hidalgo_promo_item_20261209($item)];
+           if(abs($actual-$expected)>0.025||$subtotal<=0)$ok=false;
+          }
+          echo 'MIXED_CART '.wp_json_encode(['items'=>$report,'coupons'=>$cart->get_applied_coupons(),'discount_total'=>$cart->get_discount_total()],JSON_UNESCAPED_UNICODE)."\n";
+          $cart->empty_cart(false);
+          if(count($report)!==5||!$ok)throw new RuntimeException('Mixed cart discount not verified; disable promotion');
+          echo "CART_VERIFIED\n";
+          PHP
+          cat > /tmp/emdo-hidalgo-rollback.php <<'PHP'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI)exit(1);
+          if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))exit(1);
+          global $wpdb;
+          $table=$wpdb->prefix.'wdr_rules';
+          $title='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';
+          $result=$wpdb->update($table,['enabled'=>0],['title'=>$title,'enabled'=>1]);
+          if($result===false)throw new RuntimeException('Rollback failed');
+          wp_cache_flush();
+          echo "RULE_DISABLED_AFTER_TEST_FAILURE\n";
+          PHP
+          for file in /tmp/emdo-hidalgo-{guard,paleta,test,rollback}.php; do php -l "$file"; done
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends sshpass >/dev/null
           SSH_PORT="$PORT"
@@ -63,8 +195,20 @@ jobs:
           mkdir -p ~/.ssh; chmod 700 ~/.ssh
           ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          REMOTE="/tmp/emdo-hidalgo-paleta-$GITHUB_RUN_ID.php"
-          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-hidalgo-paleta.php "$USER@$HOST:$REMOTE"
-          trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
-          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file '$REMOTE' --path='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
-          grep -q '^AUDIT_COMPLETE' /tmp/emdo-hidalgo-paleta-report.txt
+          REMOTE="/tmp/emdo-hidalgo-$GITHUB_RUN_ID"
+          for part in guard paleta test rollback; do sshpass -e scp -P "$SSH_PORT" "/tmp/emdo-hidalgo-$part.php" "$USER@$HOST:$REMOTE-$part.php"; done
+          WP="/opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp"
+          ROOT="/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs"
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE-rollback.php' --path='$ROOT' --allow-root" || echo 'ROLLBACK_FAILED_REVIEW_REQUIRED'
+            fi
+            sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f '$REMOTE-guard.php' '$REMOTE-paleta.php' '$REMOTE-test.php' '$REMOTE-rollback.php'" >/dev/null 2>&1 || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "EMDO_HIDALGO_GUARD_FILE='$REMOTE-guard.php' timeout 120 $WP eval-file '$REMOTE-paleta.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
+          grep -q '^RULE_ENABLED ' /tmp/emdo-hidalgo-paleta-report.txt
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE-test.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-test-report.txt
+          grep -q '^CART_VERIFIED' /tmp/emdo-hidalgo-test-report.txt
