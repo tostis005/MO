@@ -2,7 +2,7 @@ name: Save Hidalgo Christmas and oranges campaign draft only
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/fluentcrm-hidalgo-navidad-hidalgo-draft-20261209.yml']
+    paths: ['.github/workflows/fluentcrm-hidalgo-navidad-naranjas-draft-20261209.yml']
   workflow_dispatch:
 permissions:
   contents: read
