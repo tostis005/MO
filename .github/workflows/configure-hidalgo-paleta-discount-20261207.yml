@@ -36,19 +36,31 @@ jobs:
            $store=function_exists('wcfm_get_vendor_store_name')?wcfm_get_vendor_store_name($candidate->post_author):'';
            $who=remove_accents(strtolower(($owner?$owner->user_login.' '.$owner->display_name.' '.$owner->user_nicename:'').' '.$store));
            echo 'PRODUCT_CANDIDATE '.wp_json_encode(['id'=>$candidate->ID,'slug'=>$candidate->post_name,'title'=>$candidate->post_title,'vendor'=>$store,'vendor_id'=>$candidate->post_author])."\n";
-           if(strpos($who,'hidalgo')!==false||$candidate->post_name==='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra')$candidates[]=$candidate;
+           if(strpos($who,'hidalgo')!==false&&$candidate->post_name==='paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra')$candidates[]=$candidate;
           }
           if(count($candidates)!==1)throw new RuntimeException('Expected exactly one Hidalgo DOP paleta; found '.count($candidates));
           $post=$candidates[0];
           $p=wc_get_product($post->ID);if(!$p||!$p->is_type('variable'))throw new RuntimeException('Not variable');
+          if((int)$p->get_id()!==4199)throw new RuntimeException('Unexpected product ID');
           $matches=[];
+          $target='4,5-5 Kg cortado a cuchillo+huesos+taquitos';
+          $normalise=static function($s){
+           $s=remove_accents(strtolower(rawurldecode((string)$s)));
+           return preg_replace('/[^a-z0-9]+/','',$s);
+          };
           foreach($p->get_children() as $id){
-           $v=wc_get_product($id);if(!$v)continue;
-           $a=remove_accents(strtolower(rawurldecode(implode(' ',array_values($v->get_variation_attributes())))));
-           $a=str_replace([',','–','—'],['.','-','-'],$a);
-           $a=preg_replace('/[^a-z0-9.]+/','-',$a);
-           $a=str_replace('4-5-5','4.5-5',$a);
-           if(preg_match('/(?:^|-)4\.5-5-?kg(?:-|$)/',$a)&&strpos($a,'cuchillo')!==false&&strpos($a,'maquina')===false&&strpos($a,'deshues')===false)$matches[]=$v;
+           $v=wc_get_product($id);if(!$v||!$v->is_type('variation')||(int)$v->get_parent_id()!==4199)continue;
+           $attrs=$v->get_variation_attributes();$labels=[];$exact=false;$blank=false;
+           foreach($attrs as $key=>$value){
+            if($value===''){$blank=true;continue;}
+            $tax=preg_replace('/^attribute_/','',$key);
+            $term=taxonomy_exists($tax)?get_term_by('slug',$value,$tax):false;
+            $label=$term&&!is_wp_error($term)?$term->name:$value;
+            $labels[$key]=$label;
+            if($normalise($label)===$normalise($target)||$normalise($value)===$normalise(sanitize_title($target)))$exact=true;
+           }
+           echo 'VARIATION '.wp_json_encode(['id'=>$id,'attributes'=>$attrs,'labels'=>$labels,'status'=>$v->get_status(),'stock'=>$v->get_stock_quantity(),'price'=>$v->get_price()],JSON_UNESCAPED_UNICODE)."\n";
+           if($exact&&!$blank&&$v->get_status()==='publish')$matches[]=$v;
           }
           if(count($matches)!==1)throw new RuntimeException('Expected one matching variation; got '.count($matches));
           $v=$matches[0];$vid=$v->get_id();
@@ -95,4 +107,4 @@ jobs:
           sshpass -e scp -P "$SSH_PORT" /tmp/emdo-hidalgo-paleta.php "$USER@$HOST:$REMOTE"
           trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f $REMOTE" >/dev/null 2>&1 || true' EXIT
           sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 /opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp eval-file '$REMOTE' --path='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
-          grep -Eq 'RULE_CREATED|EXISTING' /tmp/emdo-hidalgo-paleta-report.txt
+          grep -Eq '^RULE_ENABLED |^EXISTING .*"enabled":"?1"?[,}]' /tmp/emdo-hidalgo-paleta-report.txt
