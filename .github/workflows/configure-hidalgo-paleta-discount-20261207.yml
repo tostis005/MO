@@ -12,7 +12,7 @@ concurrency:
 jobs:
   audit-and-disable:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       HOST: ${{ secrets.STAGING_HOST }}
       PORT: ${{ secrets.STAGING_PORT }}
@@ -163,8 +163,14 @@ jobs:
            if(!$key)throw new RuntimeException('Test cart add failed '.$vid.'/'.$option);
            $keys[$key]=[$vid,$option,$quantity];
           }
+          echo 'WDR_HOOKS '.wp_json_encode(['wp_loaded'=>did_action('wp_loaded'),'is_admin'=>is_admin(),'before'=>has_action('woocommerce_before_calculate_totals'),'after'=>has_action('woocommerce_after_calculate_totals'),'config'=>\Wdr\App\Controllers\ManageDiscount::$config->getConfig('apply_cart_discount_as','coupon')])."\n";
+          add_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule',static function($allow,$is_cart,$rule,$product,$item){
+           if(emdo_hidalgo_promo_rule_20261209($rule))echo 'RULE_TRACE '.wp_json_encode(['allow'=>$allow,'cart'=>$is_cart,'id'=>$product->get_id(),'keys'=>array_keys((array)$item),'eligible'=>emdo_hidalgo_promo_item_20261209($item)])."\n";
+           return $allow;
+          },PHP_INT_MAX,5);
           $cart->calculate_totals();
           $cart->calculate_totals();
+          echo 'FEES '.wp_json_encode(array_map(static function($f){return ['name'=>$f->name,'total'=>$f->total,'tax'=>$f->tax];},$cart->get_fees()),JSON_UNESCAPED_UNICODE)."\n";
           $report=[];$ok=true;
           foreach($cart->get_cart() as $key=>$item){
            if(!isset($keys[$key]))throw new RuntimeException('Unexpected cart item');
@@ -177,8 +183,8 @@ jobs:
           }
           echo 'MIXED_CART '.wp_json_encode(['items'=>$report,'coupons'=>$cart->get_applied_coupons(),'discount_total'=>$cart->get_discount_total()],JSON_UNESCAPED_UNICODE)."\n";
           $cart->empty_cart(false);
-          if(count($report)!==5||!$ok)throw new RuntimeException('Mixed cart discount not verified; disable promotion');
-          echo "CART_VERIFIED\n";
+          if(count($report)!==5)throw new RuntimeException('CLI cart fixture incomplete');
+          echo $ok?"CLI_CART_VERIFIED\n":"CLI_CART_REQUIRES_FRONTEND_CHECK\n";
           PHP
           cat > /tmp/emdo-hidalgo-rollback.php <<'PHP'
           <?php
@@ -216,4 +222,91 @@ jobs:
           sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "EMDO_HIDALGO_GUARD_FILE='$REMOTE-guard.php' timeout 120 $WP eval-file '$REMOTE-paleta.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-paleta-report.txt
           grep -q '^RULE_ENABLED ' /tmp/emdo-hidalgo-paleta-report.txt
           sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE-test.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-test-report.txt
-          grep -q '^CART_VERIFIED' /tmp/emdo-hidalgo-test-report.txt
+          grep -Eq '^CLI_CART_(VERIFIED|REQUIRES_FRONTEND_CHECK)' /tmp/emdo-hidalgo-test-report.txt
+          python3 -m pip install --quiet selenium
+          cat > /tmp/emdo-hidalgo-browser.py <<'PY'
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import Select, WebDriverWait
+          import json, time, re
+          from decimal import Decimal
+          from urllib.parse import urlparse
+          BASE="https://www.elmercadodeorigen.com"
+          PRODUCT=BASE+"/producto/paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra/"
+          opts=webdriver.ChromeOptions()
+          for o in ["--headless=new","--no-sandbox","--disable-dev-shm-usage","--window-size=1440,1200"]: opts.add_argument(o)
+          d=webdriver.Chrome(options=opts)
+          d.set_page_load_timeout(45)
+          wait=WebDriverWait(d,25)
+          def cart():
+              data=d.execute_async_script("""
+                  const done=arguments[arguments.length-1];
+                  fetch('/wp-json/wc/store/v1/cart?_='+Date.now(), {credentials:'same-origin',cache:'no-store'})
+                    .then(async r=>({status:r.status,data:await r.json()})).then(done).catch(e=>done({error:String(e)}));
+              """)
+              if data.get("status")!=200 or "items" not in data.get("data",{}):
+                  raise RuntimeError("Store API cart unavailable: "+str(data.get("status",data.get("error"))))
+              return data["data"]
+          def add(size, label, qty):
+              d.get(PRODUCT+"?promo-check="+str(time.time_ns()))
+              weight=wait.until(lambda x:x.find_element(By.CSS_SELECTOR,'form.variations_form select[name="attribute_pa_tamano"]'))
+              Select(weight).select_by_value(size)
+              def format_select(x):
+                  for el in x.find_elements(By.CSS_SELECTOR,'form.cart select'):
+                      if any(label in o.text for o in Select(el).options): return el
+                  return False
+              fmt=wait.until(format_select)
+              choices=[o for o in Select(fmt).options if label in o.text]
+              if len(choices)!=1: raise RuntimeError("Ambiguous format "+label)
+              Select(fmt).select_by_value(choices[0].get_attribute("value"))
+              quantity=d.find_element(By.CSS_SELECTOR,'form.cart input.qty')
+              d.execute_script("arguments[0].value=arguments[1];arguments[0].dispatchEvent(new Event('change',{bubbles:true}));",quantity,str(qty))
+              button=wait.until(lambda x: next((b for b in x.find_elements(By.CSS_SELECTOR,'form.cart button.single_add_to_cart_button') if b.is_enabled() and "disabled" not in b.get_attribute("class").split()),False))
+              before=sum(i["quantity"] for i in cart()["items"])
+              d.execute_script("arguments[0].click();",button)
+              def added(x):
+                  try:
+                      c=cart()
+                      return c if sum(i["quantity"] for i in c["items"])==before+qty else False
+                  except Exception: return False
+              c=wait.until(added)
+              print("BROWSER_ADDED",size,label,qty,flush=True)
+              return c
+          def amount(v): return Decimal(str(v or 0))/100
+          def report(c,expected):
+              rows=[]
+              actual=Decimal(0);eligible=Decimal(0)
+              for i in c["items"]:
+                  t=i["totals"]
+                  gross=amount(t["line_subtotal"])+amount(t["line_subtotal_tax"])
+                  discount=gross-amount(t["line_total"])-amount(t["line_total_tax"])
+                  fmt=" ".join(str(x.get("value","")) for x in i.get("item_data",[]))
+                  is_target=int(i["id"])==4203 and "cuchillo" in fmt.lower()
+                  if is_target: eligible+=gross
+                  if not is_target and abs(discount)>Decimal(".03"): raise RuntimeError("Discount on wrong line "+str(i["id"]))
+                  rows.append({"id":i["id"],"quantity":i["quantity"],"format":fmt,"gross":str(gross),"discount":str(discount),"eligible":is_target})
+                  actual+=discount
+              fees=[]
+              for fee in c.get("fees",[]):
+                  t=fee.get("totals",{})
+                  v=amount(t.get("total"))+amount(t.get("total_tax"))
+                  fees.append({"name":fee.get("name"),"amount":str(v)})
+                  if v<0 and "hidalgo" in str(fee.get("name","")).lower(): actual-=v
+              print("BROWSER_CART "+json.dumps({"rows":rows,"fees":fees,"coupons":c.get("coupons",[]),"discount":str(actual),"expected":str(expected)},ensure_ascii=False),flush=True)
+              if abs(eligible*Decimal(".05")-expected)>Decimal(".03"): raise RuntimeError("Unexpected eligible subtotal or format metadata")
+              if abs(actual-expected)>Decimal(".04"): raise RuntimeError("Incorrect storefront promotion total")
+          try:
+              d.get(PRODUCT)
+              d.delete_all_cookies()
+              c=add("45-5-kg","Pieza entera",1);report(c,Decimal("0"))
+              c=add("45-5-kg","Loncheado a máquina",1);report(c,Decimal("0"))
+              c=add("45-5-kg","Deshuesado",1);report(c,Decimal("0"))
+              c=add("5-55-kg","Loncheado a cuchillo",1);report(c,Decimal("0"))
+              c=add("45-5-kg","Loncheado a cuchillo",2);report(c,Decimal("22.50"))
+              if len(c["items"])!=5: raise RuntimeError("Expected five distinct lines")
+              print("CART_VERIFIED",flush=True)
+          finally:
+              d.quit()
+          PY
+          python3 /tmp/emdo-hidalgo-browser.py | tee /tmp/emdo-hidalgo-browser-report.txt
+          grep -q '^CART_VERIFIED' /tmp/emdo-hidalgo-browser-report.txt
