@@ -1,4 +1,4 @@
-name: Configure native Discount Rules Hidalgo DOP jamon
+name: Hidalgo DOP ham rectangular-only promotion
 on:
   push:
     branches: [main]
@@ -19,180 +19,45 @@ jobs:
       USER: ${{ secrets.STAGING_USER }}
       SSHPASS: ${{ secrets.STAGING_PASSWORD }}
     steps:
-      - name: Install separate ham rule and verify both promotions
+      - name: Disable only round knife-cut rule and verify mixed cart
         shell: bash
         run: |
           set -Eeuo pipefail
-          mkdir -p /tmp/emdo-ham
-          cat > /tmp/emdo-ham/guard.php <<'PHP'
+          mkdir -p /tmp/emdo-ham-correction
+          cat > /tmp/emdo-ham-correction/setup.php <<'PHP'
           <?php
-          /**
-           * Plugin Name: EMDO Hidalgo jamon knife-cut discount guard
-           * Description: Restrict the dedicated Flycart rule and virtual coupon to YITH exact knife-cut format on variation __VARIATION__.
-           */
-          if(!defined('ABSPATH'))exit;
-          function emdo_hidalgo_jamon___CUT___promo_item_20261209($item){
-           if(!is_array($item)||(int)($item['product_id']??0)!==__PARENT__||(int)($item['variation_id']??0)!==__VARIATION__||!class_exists('YITH_WAPO'))return false;
-           $product=$item['data']??null;
-           if(!$product instanceof WC_Product_Variation||(int)$product->get_id()!==__VARIATION__||(int)$product->get_parent_id()!==__PARENT__)return false;
-           static $valid=null;
-           if($valid===null){
-            global $wpdb;
-            $row=$wpdb->get_row("SELECT options,visibility FROM ".$wpdb->prefix."yith_wapo_addons WHERE id=__ADDON__",ARRAY_A);
-            $o=$row?maybe_unserialize($row['options']):[];
-            $valid=$row&&(int)$row['visibility']===1&&($o['label'][__OPTION__]??'')===__LABEL__&&($o['addon_enabled'][__OPTION__]??'')==='yes';
-           }
-           if(!$valid)return false;
-           $selected=[];
-           foreach((array)($item['yith_wapo_options']??[]) as $group){
-            if(!is_array($group))continue;
-            foreach($group as $key=>$value){
-             if(is_array($value)){if(count($value)!==1||!isset($value[0]))continue;$value=$value[0];}
-             if(!is_scalar($value)||$value==='')continue;
-             $ids=YITH_WAPO::get_instance()->split_addon_and_option_ids((string)$key,(string)$value);
-             if((string)($ids['addon_id']??'')==='__ADDON__')$selected[]=(string)($ids['option_id']??'');
-            }
-           }
-           return $selected===['__OPTION__'];
-          }
-          function emdo_hidalgo_jamon___CUT___promo_rule_20261209($rule){
-           return is_object($rule)&&method_exists($rule,'getTitle')&&$rule->getTitle()==='5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (__CUT__)';
-          }
-          function emdo_hidalgo_jamon___CUT___promo_coupon_20261209($code){
-           return is_string($code)&&wc_format_coupon_code($code)===wc_format_coupon_code('5% extra jamón DOP Hidalgo de la Jara (__CUT__)');
-          }
-          add_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule',static function($allow,$is_cart,$rule,$product,$item){
-           if(!emdo_hidalgo_jamon___CUT___promo_rule_20261209($rule))return $allow;
-           return $allow&&$is_cart&&emdo_hidalgo_jamon___CUT___promo_item_20261209($item);
-          },PHP_INT_MAX,5);
-          // Flycart normally converts its cart adjustment into a percentage using
-          // the parent product subtotal. With different YITH choices on that same
-          // parent, force the dedicated coupon to the intended 5% and exact line.
-          add_filter('woocommerce_get_shop_coupon_data',static function($data,$code){
-           if(!emdo_hidalgo_jamon___CUT___promo_coupon_20261209($code)||!is_array($data))return $data;
-           $cart=function_exists('WC')&&WC()->cart?WC()->cart->get_cart():[];
-           if(!array_filter($cart,'emdo_hidalgo_jamon___CUT___promo_item_20261209'))return false;
-           $data['amount']=5;$data['discount_type']='percent';$data['product_ids']=[__PARENT__];
-           return $data;
-          },PHP_INT_MAX,2);
-          add_filter('woocommerce_coupon_is_valid_for_product',static function($valid,$product,$coupon,$values){
-           if(!$coupon instanceof WC_Coupon||!emdo_hidalgo_jamon___CUT___promo_coupon_20261209($coupon->get_code()))return $valid;
-           return $valid&&emdo_hidalgo_jamon___CUT___promo_item_20261209($values);
-          },PHP_INT_MAX,4);
-          PHP
-          cat > /tmp/emdo-ham/setup.php <<'PHP'
-          <?php
-          if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_get_product'))throw new RuntimeException('WooCommerce required');
-          if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
+          if(!defined('WP_CLI')||!WP_CLI||!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
           global $wpdb;
-          $pal=wc_get_product(4199);
-          if(!$pal||get_post_field('post_author',4199)!=6||!function_exists('emdo_hidalgo_promo_item_20261209'))throw new RuntimeException('Existing paleta identity/guard not verified');
-          $norm=static function($s){return strtolower(remove_accents((string)$s));};
-          $products=[];
-          foreach(get_posts(['post_type'=>'product','post_status'=>'publish','author'=>6,'numberposts'=>-1,'suppress_filters'=>true]) as $post){
-           $n=$norm($post->post_title);$slug=$post->post_name;
-           if(strpos($n,'jamon')===false||strpos($n,'bellota')===false||strpos($n,'100')===false||strpos($n,'dop')===false||strpos($n,'pedroches')===false||preg_match('/lonchead|sobres|pack|deshues/',$slug))continue;
-           $p=wc_get_product($post->ID);
-           echo 'PRODUCT_CANDIDATE '.wp_json_encode(['id'=>$post->ID,'name'=>$post->post_title,'slug'=>$slug,'type'=>$p?$p->get_type():null],JSON_UNESCAPED_UNICODE)."\n";
-           if($p&&$p->is_type('variable'))$products[]=$p;
+          $table=$wpdb->prefix.'wdr_rules';
+          $titles=[17=>'5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo',18=>'5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (redondo)',19=>'5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (rectangular)'];
+          $rows=[];
+          foreach($titles as $id=>$title){
+           $row=$wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE id=%d",$id),ARRAY_A);
+           if(!$row||$row['title']!==$title||(int)$row['deleted']!==0||$row['discount_type']!=='wdr_cart_discount')throw new RuntimeException('Rule identity mismatch '.$id);
+           $adj=json_decode($row['cart_adjustments'],true);
+           if(($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==5.0)throw new RuntimeException('Discount mismatch '.$id);
+           $rows[$id]=$row;
           }
-          if(count($products)!==1)throw new RuntimeException('Expected exactly one Hidalgo DOP whole ham product, got '.count($products));
-          $p=$products[0];$pid=$p->get_id();$matches=[];$alternates=[];
-          foreach($p->get_children() as $id){
-           $v=wc_get_product($id);if(!$v||!$v->is_type('variation')||$v->get_status()!=='publish'||!$v->is_purchasable()||!$v->is_in_stock())continue;
-           $a=$v->get_variation_attributes();$label=$v->get_attribute('pa_tamano');
-           echo 'VARIATION '.wp_json_encode(['id'=>$id,'attrs'=>$a,'weight'=>$label,'price'=>$v->get_price(),'stock'=>$v->get_stock_quantity()],JSON_UNESCAPED_UNICODE)."\n";
-           if(count($a)!==1||!isset($a['attribute_pa_tamano']))continue;
-           if(preg_replace('/[^0-9]/','',$label)==='758'&&preg_match('/7[,.]5\s*[-–]\s*8\s*kg/i',$label))$matches[]=$v;
-           else $alternates[]=$v;
-          }
-          if(count($matches)!==1||!$alternates)throw new RuntimeException('Exact weight or control weight missing');
-          $v=$matches[0];$vid=$v->get_id();$bt=$wpdb->prefix.'yith_wapo_blocks';$at=$wpdb->prefix.'yith_wapo_addons';$rt=$wpdb->prefix.'yith_wapo_blocks_assoc';
-          $candidates=[];
-          foreach($wpdb->get_results("SELECT * FROM $bt WHERE visibility=1",ARRAY_A) as $block){
-           if($block['product_association']!=='products')continue;
-           $bs=maybe_unserialize($block['settings']);$refs=array_map('intval',(array)($bs['rules']['show_in_products']??[]));
-           $refs=array_unique(array_merge($refs,array_map('intval',$wpdb->get_col($wpdb->prepare("SELECT object FROM $rt WHERE rule_id=%d AND type='product'",$block['id'])))));
-           if(!in_array($pid,$refs,true)&&!in_array($vid,$refs,true))continue;
-           foreach($wpdb->get_results($wpdb->prepare("SELECT * FROM $at WHERE block_id=%d AND visibility=1",$block['id']),ARRAY_A) as $addon){
-            $o=maybe_unserialize($addon['options']);$st=maybe_unserialize($addon['settings']);
-            if(($st['type']??'')!=='select'||strtoupper(trim($st['title']??''))!=='FORMATO')continue;
-            $opts=[];$knife=[];
-            foreach((array)($o['label']??[]) as $i=>$label){
-             if(($o['addon_enabled'][$i]??'')!=='yes')continue;
-             $opts[(string)$i]=$label;
-             if(strpos($norm($label),'cuchillo')!==false&&strpos($norm($label),'maquina')===false)$knife[]=(string)$i;
-            }
-            echo 'FORMAT_CANDIDATE '.wp_json_encode(['block'=>$block['id'],'addon'=>$addon['id'],'refs'=>$refs,'labels'=>$opts,'prices'=>$o['price']??[]],JSON_UNESCAPED_UNICODE)."\n";
-            if(count($knife)!==2||count($opts)<3)continue;
-            $cuts=[];
-            foreach($knife as $i){
-             $label=$norm($opts[$i]);$cut=strpos($label,'redondo')!==false?'redondo':(strpos($label,'rectangular')!==false?'rectangular':'');
-             if(!$cut||isset($cuts[$cut]))throw new RuntimeException('Unexpected knife-cut format');
-             $cuts[$cut]=(int)$i;
-            }
-            if(!isset($cuts['redondo'],$cuts['rectangular']))continue;
-            $control=null;foreach($alternates as $alt)if(in_array($alt->get_id(),$refs,true)||in_array($pid,$refs,true)){$control=$alt;break;}
-            if(!$control)continue;
-            $candidates[]=['addon'=>(int)$addon['id'],'cuts'=>$cuts,'options'=>$opts,'control'=>$control];
-           }
-          }
-          if(count($candidates)!==1)throw new RuntimeException('Expected exactly one verified knife-cut format, got '.count($candidates));
-          $m=$candidates[0];$aid=$m['addon'];$control=$m['control'];if($pid!==4160||$vid!==4168||$aid!==1||$m['cuts']!==['redondo'=>1,'rectangular'=>2])throw new RuntimeException('Unexpected verified product or option IDs');
-          $meta=['parent'=>$pid,'variation'=>$vid,'slug'=>$p->get_slug(),'weight'=>$v->get_variation_attributes()['attribute_pa_tamano'],'addon'=>$aid,'cuts'=>$m['cuts'],'options'=>$m['options'],'control'=>$control->get_id(),'control_weight'=>$control->get_variation_attributes()['attribute_pa_tamano'],'stock_managed'=>$v->get_manage_stock('edit'),'stock'=>$v->get_stock_quantity(),'base_price'=>$v->get_price()];
-          echo 'TARGET '.wp_json_encode($meta,JSON_UNESCAPED_UNICODE)."\n";
-          if(\Wdr\App\Controllers\ManageDiscount::$config->getConfig('apply_cart_discount_as','coupon')!=='fee')throw new RuntimeException('Unexpected cart discount mode');
-          $table=$wpdb->prefix.'wdr_rules';$base=$wpdb->get_row("SELECT * FROM $table WHERE id=17",ARRAY_A);
-          if(!$base||(int)$base['enabled']!==1||$base['discount_type']!=='wdr_cart_discount'||$base['title']!=='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo'||!empty(json_decode((string)$base['conditions'],true)))throw new RuntimeException('Paleta promotion not active or template invalid');
-          $adj=json_decode($base['cart_adjustments'],true);
-          if(($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==5.0)throw new RuntimeException('Template percentage invalid');
-          $ruleIds=[];
-          foreach($m['cuts'] as $cut=>$oid){
-           $title='5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo ('.$cut.')';
-           $new=$base;unset($new['id']);
-           $new['title']=$title;$new['enabled']=0;$new['deleted']=0;$new['exclusive']=0;
-           $new['priority']=1+(int)$wpdb->get_var("SELECT MAX(priority) FROM $table");
-           $new['filters']=wp_json_encode((object)['1'=>['type'=>'products','method'=>'in_list','value'=>[(string)$vid],'product_variants'=>[$vid],'product_variants_for_sale_badge'=>[]]]);
-           $adj['label']='5% extra jamón DOP Hidalgo de la Jara ('.$cut.')';$new['cart_adjustments']=wp_json_encode($adj);
-           foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum','rule_language'] as $k)if(array_key_exists($k,$new))$new[$k]=null;
-           foreach(['created_on','modified_on'] as $k)if(isset($new[$k]))$new[$k]=current_time('mysql');
-           $existing=$wpdb->get_results($wpdb->prepare("SELECT * FROM $table WHERE title=%s AND deleted=0",$title),ARRAY_A);
-           if(count($existing)>1)throw new RuntimeException('Duplicate ham rule');
-           if($existing&&(json_decode($existing[0]['filters'],true)!==json_decode($new['filters'],true)||json_decode($existing[0]['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true)))throw new RuntimeException('Unexpected existing ham rule');
-           $source=strtr(file_get_contents(getenv('EMDO_GUARD')),['__CUT__'=>$cut,'__PARENT__'=>(string)$pid,'__VARIATION__'=>(string)$vid,'__ADDON__'=>(string)$aid,'__OPTION__'=>(string)$oid,'__LABEL__'=>var_export($m['options'][$oid],true)]);
-           $target=WPMU_PLUGIN_DIR.'/emdo-hidalgo-jamon-'.$cut.'-promo-20261209.php';
-           if(is_file($target)&&file_get_contents($target)!==$source)throw new RuntimeException('Unexpected existing ham guard');
-           if(!is_file($target)){
-            $tmp=tempnam(WPMU_PLUGIN_DIR,'emdo-jamon-');
-            if(file_put_contents($tmp,$source)!==strlen($source)||!chmod($tmp,0644)||!rename($tmp,$target))throw new RuntimeException('Guard installation failed');
-           }
-           $fn='emdo_hidalgo_jamon_'.$cut.'_promo_item_20261209';
-           if(!function_exists($fn))require $target;
-           $item=['product_id'=>$pid,'variation_id'=>$vid,'data'=>$v,'yith_wapo_options'=>[[$aid=>(string)$oid]]];
-           if(!$fn($item))throw new RuntimeException('Positive guard test failed');
-           foreach($m['options'] as $i=>$label)if((int)$i!==$oid){$negative=$item;$negative['yith_wapo_options']=[[$aid=>(string)$i]];if($fn($negative))throw new RuntimeException('Negative format test failed');}
-           if(!$existing){if($wpdb->insert($table,$new)!==1)throw new RuntimeException('Rule insert failed: '.$wpdb->last_error);$rid=(int)$wpdb->insert_id;}else{$rid=(int)$existing[0]['id'];}
-           $row=$wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE id=%d",$rid),ARRAY_A);
-           if(!$row||json_decode($row['filters'],true)!==json_decode($new['filters'],true)||json_decode($row['cart_adjustments'],true)!==json_decode($new['cart_adjustments'],true))throw new RuntimeException('Rule readback failed');
-           $r=new \Wdr\App\Helpers\Rule((object)$row,[]);
-           $positive=$r->calculateDiscount(100,1,$v,false,$item,'show_when_matched',true);
-           if(abs((float)($positive[0]['discount_fee']??0)-5)>0.001)throw new RuntimeException('Native rule calculation failed');
-           $ruleIds[$cut]=$rid;
-          }
-          if(file_put_contents(getenv('EMDO_META'),wp_json_encode($meta),LOCK_EX)===false)throw new RuntimeException('Meta write failed');
-          foreach($ruleIds as $rid){
-           if($wpdb->update($table,['enabled'=>1],['id'=>$rid])===false)throw new RuntimeException('Enable failed');
-          }
+          if($wpdb->update($table,['enabled'=>0],['id'=>18,'title'=>$titles[18]])===false)throw new RuntimeException('Unable to disable redondo');
           wp_cache_flush();
-          $active=\Wdr\App\Models\DBTable::getRules(null,null,null,false);
-          if(array_diff(array_merge([17],array_values($ruleIds)),array_map(fn($r)=>(int)$r->id,$active)))throw new RuntimeException('Rules not active');
-          echo 'HAM_RULE_ENABLED '.wp_json_encode(['ids'=>$ruleIds,'meta'=>$meta],JSON_UNESCAPED_UNICODE)."\n";
+          foreach($titles as $id=>$title){
+           $row=$wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE id=%d",$id),ARRAY_A);
+           $expected=$rows[$id];if($id===18)$expected['enabled']='0';
+           if($id===18&&(int)$row['enabled']!==0)throw new RuntimeException('Redondo remains active');
+           if($id!==18&&$row!==$rows[$id])throw new RuntimeException('Unrelated rule changed '.$id);
+           echo 'RULE_STATE '.wp_json_encode(['id'=>$id,'enabled'=>(int)$row['enabled'],'title'=>$title],JSON_UNESCAPED_UNICODE)."\n";
+           if($id!==18&&(int)$row['enabled']!==1)throw new RuntimeException('Previously existing promotion inactive '.$id);
+          }
+          echo "REDONDO_DISABLED\n";
           PHP
-          cat > /tmp/emdo-ham/test.php <<'PHP'
+          cat > /tmp/emdo-ham-correction/test.php <<'PHP'
           <?php
           if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_load_cart'))throw new RuntimeException('WC CLI required');
           if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
-          $m=json_decode(file_get_contents(getenv('EMDO_META')),true);
+          $m=['parent'=>4160,'variation'=>4168,'addon'=>1,'cuts'=>['redondo'=>1,'rectangular'=>2],'options'=>['Pieza entera','Loncheado a cuchillo en redondo','Loncheado a cuchillo en rectangular','Loncheado en tapas','Deshuesado'],'control'=>4162];
+          $active=\Wdr\App\Models\DBTable::getRules(null,null,null,false);
+          $ids=array_map(fn($r)=>(int)$r->id,$active);
+          if(in_array(18,$ids,true)||!in_array(17,$ids,true)||!in_array(19,$ids,true))throw new RuntimeException('Unexpected active rules');
           if(!$m||!function_exists('emdo_hidalgo_jamon_redondo_promo_item_20261209')||!function_exists('emdo_hidalgo_jamon_rectangular_promo_item_20261209'))throw new RuntimeException('Missing ham guards');
           add_filter('woocommerce_is_cart','__return_true',PHP_INT_MAX);
           wc_load_cart();$cart=WC()->cart;$cart->empty_cart(false);
@@ -217,7 +82,7 @@ jobs:
             [$vid,$option,$qty,$type]=$keys[$key];
             $gross=(float)$item['line_subtotal']+(float)$item['line_subtotal_tax'];
             if($gross<=0||abs((float)$item['line_subtotal']-(float)$item['line_total'])>0.025||emdo_hidalgo_jamon_redondo_promo_item_20261209($item)!==($type==='redondo')||emdo_hidalgo_jamon_rectangular_promo_item_20261209($item)!==($type==='rectangular')||emdo_hidalgo_promo_item_20261209($item)!==($type==='paleta'))throw new RuntimeException('Line eligibility mismatch');
-            if($type!=='none')$want[$type]+=$gross*.05;
+            if(in_array($type,['rectangular','paleta'],true))$want[$type]+=$gross*.05;
             $rows[]=['variation'=>$vid,'option'=>$option,'quantity'=>$qty,'gross'=>round($gross,2),'promotion'=>$type];
            }
            foreach($cart->get_fees() as $fee){
@@ -234,41 +99,22 @@ jobs:
           foreach($keys as $key=>$case)if(in_array($case[3],['redondo','rectangular'],true)){$cart->remove_cart_item($key);unset($keys[$key]);}
           $check();
           $cart->empty_cart(false);
-          echo "HAM_CART_VERIFIED\n";
+          echo "RECTANGULAR_ONLY_CART_VERIFIED\n";
           PHP
-          cat > /tmp/emdo-ham/rollback.php <<'PHP'
-          <?php
-          if(!defined('WP_CLI')||!WP_CLI||!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))exit(1);
-          global $wpdb;
-          foreach(['redondo','rectangular'] as $cut){
-           $n=$wpdb->update($wpdb->prefix.'wdr_rules',['enabled'=>0],['title'=>'5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo ('.$cut.')','enabled'=>1]);
-           if($n===false)throw new RuntimeException('Rollback failed');
-          }
-          wp_cache_flush();echo "HAM_RULE_DISABLED_AFTER_FAILURE\n";
-          PHP
-          for file in /tmp/emdo-ham/*.php; do php -l "$file"; done
+          for file in /tmp/emdo-ham-correction/*.php; do php -l "$file"; done
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends sshpass >/dev/null
           SSH_PORT="$PORT"; if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
           mkdir -p ~/.ssh; chmod 700 ~/.ssh
           ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          REMOTE="/tmp/emdo-ham-$GITHUB_RUN_ID"
+          REMOTE="/tmp/emdo-ham-correction-$GITHUB_RUN_ID"
           sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "mkdir -m 700 '$REMOTE'"
-          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-ham/*.php "$USER@$HOST:$REMOTE/"
+          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-ham-correction/*.php "$USER@$HOST:$REMOTE/"
           WP="/opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp"
           ROOT="/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs"
-          cleanup() {
-            status=$?
-            if [ "$status" -ne 0 ]; then
-              sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE/rollback.php' --path='$ROOT' --allow-root" || echo 'HAM_ROLLBACK_FAILED_REVIEW_REQUIRED'
-            fi
-            sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f '$REMOTE/guard.php' '$REMOTE/setup.php' '$REMOTE/test.php' '$REMOTE/rollback.php' '$REMOTE/meta.json'; rmdir '$REMOTE'" >/dev/null 2>&1 || true
-            exit "$status"
-          }
-          trap cleanup EXIT
-          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "EMDO_GUARD='$REMOTE/guard.php' EMDO_META='$REMOTE/meta.json' timeout 120 $WP eval-file '$REMOTE/setup.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-ham/setup-report.txt
-          grep -q '^HAM_RULE_ENABLED ' /tmp/emdo-ham/setup-report.txt
-          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "EMDO_META='$REMOTE/meta.json' timeout 120 $WP eval-file '$REMOTE/test.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-ham/test-report.txt
-          grep -q '^HAM_CART_VERIFIED' /tmp/emdo-ham/test-report.txt
-          echo 'HAM_PROMOTION_ACTIVE_VERIFIED'
+          trap 'sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f '\''$REMOTE/setup.php'\'' '\''$REMOTE/test.php'\''; rmdir '\''$REMOTE'\''" >/dev/null 2>&1 || true' EXIT
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE/setup.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-ham-correction/setup.log
+          grep -q '^REDONDO_DISABLED' /tmp/emdo-ham-correction/setup.log
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE/test.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-ham-correction/test.log
+          grep -q '^RECTANGULAR_ONLY_CART_VERIFIED' /tmp/emdo-ham-correction/test.log
