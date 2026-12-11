@@ -1,0 +1,138 @@
+name: Verify public Hidalgo cart with coupon
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-hidalgo-storefront-20261211.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Test real storefront without placing order
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -m pip install --quiet selenium
+          cat > /tmp/verify-hidalgo.py <<'PY'
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import Select, WebDriverWait
+          import json, time, re
+          from decimal import Decimal
+          from urllib.parse import urlparse
+          BASE="https://www.elmercadodeorigen.com"
+          PAL=BASE+"/producto/paleta-de-bellota-100-iberica-con-dop-los-pedroches-brida-negra/"
+          HAM=BASE+"/producto/jamon-de-bellota-100-iberico-con-dop-los-pedroches-brida-negra/"
+          opts=webdriver.ChromeOptions()
+          for o in ["--headless=new","--no-sandbox","--disable-dev-shm-usage","--window-size=1440,1200"]: opts.add_argument(o)
+          d=webdriver.Chrome(options=opts)
+          d.set_page_load_timeout(45)
+          wait=WebDriverWait(d,25)
+          def cart():
+              data=d.execute_async_script("""
+                  const done=arguments[arguments.length-1];
+                  fetch('/wp-json/wc/store/v1/cart?_='+Date.now(), {credentials:'same-origin',cache:'no-store'})
+                    .then(async r=>({status:r.status,data:await r.json()})).then(done).catch(e=>done({error:String(e)}));
+              """)
+              if data.get("status")!=200 or "items" not in data.get("data",{}):
+                  raise RuntimeError("Store API cart unavailable: "+str(data.get("status",data.get("error"))))
+              return data["data"]
+          known={}
+          def add(product,size,vid,label,qty):
+              d.get(product+"?promo-check="+str(time.time_ns()))
+              before={i["key"]:i["quantity"] for i in cart()["items"]}
+              wait.until(lambda x:x.execute_script("""
+                  const s=document.querySelector('form.variations_form select[name="attribute_pa_tamano"]');
+                  if(!s||![...s.options].some(o=>o.value===arguments[0]))return false;
+                  s.value=arguments[0];s.dispatchEvent(new Event('change',{bubbles:true}));return true;
+              """,size))
+              def selected(x):
+                  return x.execute_script("""
+                      const label=arguments[0],qty=arguments[1],vid=arguments[2];
+                      const f=document.querySelector('form.variations_form');
+                      if(!f)return false;
+                      const v=f.querySelector('input.variation_id');
+                      if(!v||Number(v.value)!==vid)return false;
+                      const s=[...f.querySelectorAll('select')].find(e=>e.name.includes('yith_wapo')&&[...e.options].some(o=>o.textContent.includes(label)));
+                      if(!s||s.disabled)return false;
+                      const o=[...s.options].find(o=>o.textContent.includes(label));
+                      if(!o||o.disabled)return false;
+                      if(s.value!==o.value){s.value=o.value;s.dispatchEvent(new Event('change',{bubbles:true}));}
+                      const q=f.querySelector('input.qty');
+                      if(!q)return false;
+                      q.value=String(qty);q.dispatchEvent(new Event('change',{bubbles:true}));
+                      return {name:s.name,value:s.value,variation:v.value};
+                  """,label,qty,vid)
+              chosen=wait.until(selected)
+              time.sleep(1)
+              chosen=wait.until(selected)
+              print("BROWSER_FORMAT",json.dumps(chosen),flush=True)
+              submitted=wait.until(lambda x:x.execute_script("""
+                  const f=document.querySelector('form.variations_form'),b=f?.querySelector('button.single_add_to_cart_button');
+                  if(!b||b.disabled||b.classList.contains('disabled'))return false;
+                  const s=[...f.querySelectorAll('select')].find(e=>e.name===arguments[0]);
+                  if(!s||s.value!==arguments[1])return false;
+                  b.click();return true;
+              """,chosen["name"],chosen["value"]))
+              def added(x):
+                  try:
+                      c=cart()
+                      return c if sum(i["quantity"] for i in c["items"])==sum(before.values())+qty else False
+                  except Exception: return False
+              c=wait.until(added)
+              fresh=[i for i in c["items"] if i["key"] not in before]
+              if len(fresh)!=1 or fresh[0]["quantity"]!=qty: raise RuntimeError("New cart line not distinguishable")
+              known[fresh[0]["key"]]=(vid,label,qty)
+              print("BROWSER_ADDED",size,label,qty,flush=True)
+              return c
+          def amount(v): return Decimal(str(v or 0))/100
+          def report(c,with_coupon=False):
+              rows=[];want={"paleta":Decimal(0),"rectangular":Decimal(0),"redondo":Decimal(0)};actual=want.copy()
+              for i in c["items"]:
+                  vid,label,qty=known[i["key"]]
+                  if int(i["id"])!=vid or i["quantity"]!=qty:raise AssertionError("Wrong cart line")
+                  t=i["totals"];gross=amount(t["line_subtotal"])+amount(t["line_subtotal_tax"])
+                  if vid==4203 and "cuchillo" in label.lower():
+                      if abs(gross-Decimal("225")*qty)>Decimal(".03"):raise AssertionError("Wrong paleta price")
+                      want["paleta"]+=gross*Decimal(".05")
+                  if vid==4168 and "cuchillo" in label.lower() and "rectangular" in label.lower():
+                      if abs(gross-Decimal("524")*qty)>Decimal(".03"):raise AssertionError("Wrong rectangular price")
+                      want["rectangular"]+=gross*Decimal(".05")
+                  rows.append({"id":vid,"format":label,"quantity":qty,"gross":str(gross)})
+              for fee in c.get("fees",[]):
+                  t=fee.get("totals",{});v=amount(t.get("total"))+amount(t.get("total_tax"));name=fee["name"]
+                  if name=="5% extra Hidalgo de la Jara":actual["paleta"]-=v
+                  elif name=="5% extra jamón DOP Hidalgo de la Jara (rectangular)":actual["rectangular"]-=v
+                  elif name=="5% extra jamón DOP Hidalgo de la Jara (redondo)":actual["redondo"]-=v
+                  elif v<0:raise AssertionError("Unexpected discount "+name)
+              coupons=[x["code"] for x in c.get("coupons",[])]
+              print("PUBLIC_CART "+json.dumps({"rows":rows,"expected":{k:str(v) for k,v in want.items()},"actual":{k:str(v) for k,v in actual.items()},"coupons":coupons},ensure_ascii=False),flush=True)
+              for k in want:
+                  if abs(want[k]-actual[k])>Decimal(".04"):raise AssertionError("Discount mismatch "+k)
+              if with_coupon and ("hidalgo12" not in coupons or amount(c["totals"]["total_discount"])<=0):raise AssertionError("Coupon not active")
+          try:
+              d.get(HAM);d.delete_all_cookies()
+              c=add(HAM,"75-8-kg",4168,"Loncheado a cuchillo en redondo",1);report(c)
+              c=add(HAM,"75-8-kg",4168,"Loncheado en tapas",1);report(c)
+              c=add(HAM,"75-8-kg",4168,"Loncheado a cuchillo en rectangular",1);report(c)
+              c=add(PAL,"45-5-kg",4203,"Loncheado a cuchillo",1);report(c)
+              applied=d.execute_async_script("""
+                  const done=arguments[arguments.length-1];
+                  fetch('/wp-json/wc/store/v1/cart',{credentials:'same-origin',cache:'no-store'}).then(async r=>{
+                    const nonce=r.headers.get('Nonce');if(!nonce)throw Error('Missing store nonce');
+                    const s=await fetch('/wp-json/wc/store/v1/cart/apply-coupon',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Nonce':nonce},body:JSON.stringify({code:'HIDALGO12'})});
+                    return {status:s.status,data:await s.json()};
+                  }).then(done).catch(e=>done({error:String(e)}));
+              """)
+              if applied.get("status")!=200:raise RuntimeError("Coupon test failed "+str(applied.get("status",applied.get("error"))))
+              report(applied["data"],True)
+              report(cart(),True)
+              print("PUBLIC_CART_VERIFIED",flush=True)
+          finally:
+              d.quit()
+          PY
+          python3 /tmp/verify-hidalgo.py | tee /tmp/verify-hidalgo.log
+          grep -q '^PUBLIC_CART_VERIFIED' /tmp/verify-hidalgo.log
