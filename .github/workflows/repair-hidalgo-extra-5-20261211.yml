@@ -1,0 +1,263 @@
+name: Repair and verify Hidalgo extra five percent
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repair-hidalgo-extra-5-20261211.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-hidalgo-promo
+  cancel-in-progress: false
+jobs:
+  configure-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+    steps:
+      - name: Audit and repair exact promotion rules and verify with HIDALGO12
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/emdo-hidalgo-repair
+          cat > /tmp/emdo-hidalgo-repair/paleta.php <<'PHP'
+          <?php
+          /**
+           * Plugin Name: EMDO Hidalgo paleta knife-cut discount guard
+           * Description: Restrict the dedicated Flycart rule and virtual coupon to YITH format 3/1 on variation 4203.
+           */
+          if(!defined('ABSPATH'))exit;
+          function emdo_hidalgo_promo_item_20261209($item){
+           if(!is_array($item)||(int)($item['product_id']??0)!==4199||(int)($item['variation_id']??0)!==4203||!class_exists('YITH_WAPO'))return false;
+           $product=$item['data']??null;
+           if(!$product instanceof WC_Product_Variation||(int)$product->get_id()!==4203||(int)$product->get_parent_id()!==4199)return false;
+           static $valid=null;
+           if($valid===null){
+            global $wpdb;
+            $row=$wpdb->get_row("SELECT options,visibility FROM ".$wpdb->prefix."yith_wapo_addons WHERE id=3",ARRAY_A);
+            $o=$row?maybe_unserialize($row['options']):[];
+            $valid=$row&&(int)$row['visibility']===1&&($o['label'][1]??'')==='Loncheado a cuchillo+huesos+taquitos'&&($o['addon_enabled'][1]??'')==='yes';
+           }
+           if(!$valid)return false;
+           $selected=[];
+           foreach((array)($item['yith_wapo_options']??[]) as $group){
+            if(!is_array($group))continue;
+            foreach($group as $key=>$value){
+             if(is_array($value)){if(count($value)!==1||!isset($value[0]))continue;$value=$value[0];}
+             if(!is_scalar($value)||$value==='')continue;
+             $ids=YITH_WAPO::get_instance()->split_addon_and_option_ids((string)$key,(string)$value);
+             if((string)($ids['addon_id']??'')==='3')$selected[]=(string)($ids['option_id']??'');
+            }
+           }
+           return $selected===['1'];
+          }
+          function emdo_hidalgo_promo_rule_20261209($rule){
+           return is_object($rule)&&method_exists($rule,'getTitle')&&$rule->getTitle()==='5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo';
+          }
+          function emdo_hidalgo_promo_coupon_20261209($code){
+           return is_string($code)&&wc_format_coupon_code($code)===wc_format_coupon_code('5% extra Hidalgo de la Jara');
+          }
+          add_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule',static function($allow,$is_cart,$rule,$product,$item){
+           if(!emdo_hidalgo_promo_rule_20261209($rule))return $allow;
+           return $allow&&$is_cart&&emdo_hidalgo_promo_item_20261209($item);
+          },PHP_INT_MAX,5);
+          // Flycart normally converts its cart adjustment into a percentage using
+          // the parent product subtotal. With different YITH choices on that same
+          // parent, force the dedicated coupon to the intended 5% and exact line.
+          add_filter('woocommerce_get_shop_coupon_data',static function($data,$code){
+           if(!emdo_hidalgo_promo_coupon_20261209($code)||!is_array($data))return $data;
+           $cart=function_exists('WC')&&WC()->cart?WC()->cart->get_cart():[];
+           if(!array_filter($cart,'emdo_hidalgo_promo_item_20261209'))return false;
+           $data['amount']=5;$data['discount_type']='percent';$data['product_ids']=[4199];
+           return $data;
+          },PHP_INT_MAX,2);
+          add_filter('woocommerce_coupon_is_valid_for_product',static function($valid,$product,$coupon,$values){
+           if(!$coupon instanceof WC_Coupon||!emdo_hidalgo_promo_coupon_20261209($coupon->get_code()))return $valid;
+           return $valid&&emdo_hidalgo_promo_item_20261209($values);
+          },PHP_INT_MAX,4);
+          PHP
+          cat > /tmp/emdo-hidalgo-repair/jamon-rectangular.php <<'PHP'
+          <?php
+          /**
+           * Plugin Name: EMDO Hidalgo jamon knife-cut discount guard
+           * Description: Restrict the dedicated Flycart rule and virtual coupon to YITH exact knife-cut format on variation 4168.
+           */
+          if(!defined('ABSPATH'))exit;
+          function emdo_hidalgo_jamon_rectangular_promo_item_20261209($item){
+           if(!is_array($item)||(int)($item['product_id']??0)!==4160||(int)($item['variation_id']??0)!==4168||!class_exists('YITH_WAPO'))return false;
+           $product=$item['data']??null;
+           if(!$product instanceof WC_Product_Variation||(int)$product->get_id()!==4168||(int)$product->get_parent_id()!==4160)return false;
+           static $valid=null;
+           if($valid===null){
+            global $wpdb;
+            $row=$wpdb->get_row("SELECT options,visibility FROM ".$wpdb->prefix."yith_wapo_addons WHERE id=1",ARRAY_A);
+            $o=$row?maybe_unserialize($row['options']):[];
+            $valid=$row&&(int)$row['visibility']===1&&($o['label'][2]??'')==='Loncheado a cuchillo en rectangular+huesos+taquitos'&&($o['addon_enabled'][2]??'')==='yes';
+           }
+           if(!$valid)return false;
+           $selected=[];
+           foreach((array)($item['yith_wapo_options']??[]) as $group){
+            if(!is_array($group))continue;
+            foreach($group as $key=>$value){
+             if(is_array($value)){if(count($value)!==1||!isset($value[0]))continue;$value=$value[0];}
+             if(!is_scalar($value)||$value==='')continue;
+             $ids=YITH_WAPO::get_instance()->split_addon_and_option_ids((string)$key,(string)$value);
+             if((string)($ids['addon_id']??'')==='1')$selected[]=(string)($ids['option_id']??'');
+            }
+           }
+           return $selected===['2'];
+          }
+          function emdo_hidalgo_jamon_rectangular_promo_rule_20261209($rule){
+           return is_object($rule)&&method_exists($rule,'getTitle')&&$rule->getTitle()==='5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (rectangular)';
+          }
+          function emdo_hidalgo_jamon_rectangular_promo_coupon_20261209($code){
+           return is_string($code)&&wc_format_coupon_code($code)===wc_format_coupon_code('5% extra jamón DOP Hidalgo de la Jara (rectangular)');
+          }
+          add_filter('advanced_woo_discount_rules_do_process_discounts_of_each_rule',static function($allow,$is_cart,$rule,$product,$item){
+           if(!emdo_hidalgo_jamon_rectangular_promo_rule_20261209($rule))return $allow;
+           return $allow&&$is_cart&&emdo_hidalgo_jamon_rectangular_promo_item_20261209($item);
+          },PHP_INT_MAX,5);
+          // Flycart normally converts its cart adjustment into a percentage using
+          // the parent product subtotal. With different YITH choices on that same
+          // parent, force the dedicated coupon to the intended 5% and exact line.
+          add_filter('woocommerce_get_shop_coupon_data',static function($data,$code){
+           if(!emdo_hidalgo_jamon_rectangular_promo_coupon_20261209($code)||!is_array($data))return $data;
+           $cart=function_exists('WC')&&WC()->cart?WC()->cart->get_cart():[];
+           if(!array_filter($cart,'emdo_hidalgo_jamon_rectangular_promo_item_20261209'))return false;
+           $data['amount']=5;$data['discount_type']='percent';$data['product_ids']=[4160];
+           return $data;
+          },PHP_INT_MAX,2);
+          add_filter('woocommerce_coupon_is_valid_for_product',static function($valid,$product,$coupon,$values){
+           if(!$coupon instanceof WC_Coupon||!emdo_hidalgo_jamon_rectangular_promo_coupon_20261209($coupon->get_code()))return $valid;
+           return $valid&&emdo_hidalgo_jamon_rectangular_promo_item_20261209($values);
+          },PHP_INT_MAX,4);
+          PHP
+          cat > /tmp/emdo-hidalgo-repair/setup.php <<'PHP'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
+          global $wpdb;
+          $table=$wpdb->prefix.'wdr_rules';
+          $rules=[17=>['5% extra - Paleta DOP Hidalgo de la Jara 4,5-5 kg a cuchillo',4203,'5% extra Hidalgo de la Jara'],18=>['5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (redondo)',4168,'5% extra jamón DOP Hidalgo de la Jara (redondo)'],19=>['5% extra - Jamón DOP Hidalgo de la Jara 7,5-8 kg a cuchillo (rectangular)',4168,'5% extra jamón DOP Hidalgo de la Jara (rectangular)']];
+          $cfg=\Wdr\App\Controllers\ManageDiscount::$config;
+          echo 'CONFIG '.wp_json_encode(['mode'=>$cfg->getConfig('apply_cart_discount_as','coupon'),'coupon_policy'=>$cfg->getConfig('disable_coupon_when_rule_applied','run_both'),'combined'=>$cfg->getConfig('combine_all_cart_discounts',0)])."\n";
+          $coupon=new WC_Coupon('HIDALGO12');
+          echo 'COUPON_STATE '.wp_json_encode(['id'=>$coupon->get_id(),'type'=>$coupon->get_discount_type(),'amount'=>$coupon->get_amount(),'individual'=>$coupon->get_individual_use(),'expiry'=>$coupon->get_date_expires()?$coupon->get_date_expires()->date('c'):null])."\n";
+          foreach([[4199,4203,3,1,'Loncheado a cuchillo+huesos+taquitos','paleta','emdo_hidalgo_promo_item_20261209'],[4160,4168,1,2,'Loncheado a cuchillo en rectangular+huesos+taquitos','jamon-rectangular','emdo_hidalgo_jamon_rectangular_promo_item_20261209']] as [$pid,$vid,$aid,$oid,$label,$file,$fn]){
+           $p=wc_get_product($pid);$v=wc_get_product($vid);
+           if(!$p||!$v||(int)$v->get_parent_id()!==$pid||(int)get_post_field('post_author',$pid)!==6)throw new RuntimeException('Product identity mismatch');
+           $a=$wpdb->get_row($wpdb->prepare("SELECT * FROM ".$wpdb->prefix."yith_wapo_addons WHERE id=%d",$aid),ARRAY_A);
+           $o=$a?maybe_unserialize($a['options']):[];
+           echo 'FORMAT_STATE '.wp_json_encode(['parent'=>$pid,'variation'=>$vid,'weight'=>$v->get_attribute('pa_tamano'),'price'=>$v->get_price(),'addon'=>$aid,'visibility'=>$a['visibility']??null,'labels'=>$o['label']??[],'enabled'=>$o['addon_enabled']??[]],JSON_UNESCAPED_UNICODE)."\n";
+           if(!$a||(int)$a['visibility']!==1||($o['label'][$oid]??'')!==$label||($o['addon_enabled'][$oid]??'')!=='yes')throw new RuntimeException('Target format changed; refusing broad discount');
+           $target=WPMU_PLUGIN_DIR.'/emdo-hidalgo-'.$file.'-promo-20261209.php';
+           $source=file_get_contents(dirname(getenv('EMDO_REPAIR_SETUP')).'/'.$file.'.php');
+           if(!is_file($target)){
+            $tmp=tempnam(WPMU_PLUGIN_DIR,'emdo-repair-');
+            if(file_put_contents($tmp,$source)!==strlen($source)||!chmod($tmp,0644)||!rename($tmp,$target))throw new RuntimeException('Guard restore failed');
+            echo 'GUARD_RESTORED '.$file."\n";
+           }
+           if(!function_exists($fn))require $target;
+           $item=['product_id'=>$pid,'variation_id'=>$vid,'data'=>$v,'yith_wapo_options'=>[[$aid=>(string)$oid]]];
+           if(!$fn($item))throw new RuntimeException('Guard rejects exact target '.$file);
+           foreach($o['label'] as $i=>$unused)if((int)$i!==$oid){$neg=$item;$neg['yith_wapo_options']=[[$aid=>(string)$i]];if($fn($neg))throw new RuntimeException('Guard accepts wrong format '.$file);}
+           echo 'GUARD_VERIFIED '.$file."\n";
+          }
+          foreach($rules as $id=>[$title,$vid,$label]){
+           $row=$wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE id=%d",$id),ARRAY_A);
+           if(!$row||$row['title']!==$title||(int)$row['deleted']!==0||$row['discount_type']!=='wdr_cart_discount')throw new RuntimeException('Rule identity mismatch '.$id);
+           echo 'RULE_BEFORE '.wp_json_encode(array_intersect_key($row,array_flip(['id','enabled','exclusive','filters','conditions','cart_adjustments','date_from','date_to','usage_limits','used_limits','max_discount_sum','rule_language'])),JSON_UNESCAPED_UNICODE)."\n";
+           $adj=json_decode($row['cart_adjustments'],true);$filter=json_decode($row['filters'],true);
+           if(($adj['type']??'')!=='percentage'||(float)($adj['value']??0)!==5.0||($adj['label']??'')!==$label||count((array)$filter)!==1||(array_values($filter)[0]['type']??'')!=='products'||array_map('intval',(array)(array_values($filter)[0]['value']??[]))!==[$vid])throw new RuntimeException('Rule definition changed '.$id);
+           $change=['enabled'=>$id===18?0:1];
+           if($id!==18){
+            if(!empty(json_decode((string)$row['conditions'],true)))throw new RuntimeException('Unexpected new conditions '.$id);
+            foreach(['date_from','date_to','usage_limits','used_limits','used_coupons','max_discount_sum','rule_language'] as $k)if(array_key_exists($k,$row)&&!empty($row[$k]))$change[$k]=null;
+           }
+           $dirty=[];foreach($change as $k=>$val)if((string)$row[$k]!==(string)$val)$dirty[$k]=$val;
+           if($dirty&&$wpdb->update($table,$dirty,['id'=>$id,'title'=>$title])===false)throw new RuntimeException('Rule repair failed '.$id);
+           echo 'RULE_REPAIR '.wp_json_encode(['id'=>$id,'changes'=>$dirty,'enabled'=>$change['enabled']])."\n";
+          }
+          wp_cache_flush();
+          echo "HIDALGO_REPAIR_SETUP_OK\n";
+          PHP
+          cat > /tmp/emdo-hidalgo-repair/test.php <<'PHP'
+          <?php
+          if(!defined('WP_CLI')||!WP_CLI||!function_exists('wc_load_cart'))throw new RuntimeException('WC CLI required');
+          if(!in_array(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST)),['elmercadodeorigen.com','www.elmercadodeorigen.com'],true))throw new RuntimeException('Wrong site');
+          $m=['parent'=>4160,'variation'=>4168,'addon'=>1,'cuts'=>['redondo'=>1,'rectangular'=>2],'options'=>['Pieza entera','Loncheado a cuchillo en redondo','Loncheado a cuchillo en rectangular','Loncheado en tapas','Deshuesado'],'control'=>4162];
+          $active=\Wdr\App\Models\DBTable::getRules(null,null,null,false);
+          $ids=array_map(fn($r)=>(int)$r->id,$active);
+          if(in_array(18,$ids,true)||!in_array(17,$ids,true)||!in_array(19,$ids,true))throw new RuntimeException('Unexpected active rules');
+          if(!$m||!function_exists('emdo_hidalgo_jamon_rectangular_promo_item_20261209'))throw new RuntimeException('Missing ham guards');
+          add_filter('woocommerce_is_cart','__return_true',PHP_INT_MAX);
+          wc_load_cart();$cart=WC()->cart;$cart->empty_cart(false);
+          $cases=[];
+          foreach($m['options'] as $option=>$label){
+           $cut=array_search((int)$option,$m['cuts'],true);$type=$cut===false?'none':$cut;
+           $cases[]=[$m['parent'],$m['variation'],$m['addon'],(string)$option,$type==='redondo'?2:1,$type];
+          }
+          foreach($m['cuts'] as $oid)$cases[]=[$m['parent'],$m['control'],$m['addon'],(string)$oid,1,'none'];
+          $cases[]=[4199,4203,3,'1',1,'paleta'];$cases[]=[4199,4203,3,'0',1,'none'];
+          $keys=[];
+          foreach($cases as [$pid,$vid,$aid,$option,$qty,$type]){
+           $v=wc_get_product($vid);$key=$cart->add_to_cart($pid,$qty,$vid,$v->get_variation_attributes(),['yith_wapo_options'=>[[$aid=>$option]]]);
+           if(!$key||isset($keys[$key]))throw new RuntimeException('Cart add failed or merged '.$vid.'/'.$option);
+           $keys[$key]=[$vid,$option,$qty,$type];
+          }
+          $check=static function($withCoupon=false)use($cart,&$keys){
+           $want=['redondo'=>0.0,'rectangular'=>0.0,'paleta'=>0.0];$actual=$want;$rows=[];
+           $cart->calculate_totals();$cart->calculate_totals();
+           foreach($cart->get_cart() as $key=>$item){
+            if(!isset($keys[$key]))throw new RuntimeException('Unexpected cart line');
+            [$vid,$option,$qty,$type]=$keys[$key];
+            $gross=(float)$item['line_subtotal']+(float)$item['line_subtotal_tax'];
+            if($gross<=0||(!$withCoupon&&abs((float)$item['line_subtotal']-(float)$item['line_total'])>0.025)||emdo_hidalgo_jamon_rectangular_promo_item_20261209($item)!==($type==='rectangular')||emdo_hidalgo_promo_item_20261209($item)!==($type==='paleta'))throw new RuntimeException('Line eligibility mismatch');
+            if(in_array($type,['rectangular','paleta'],true))$want[$type]+=$gross*.05;
+            $rows[]=['variation'=>$vid,'option'=>$option,'quantity'=>$qty,'gross'=>round($gross,2),'promotion'=>$type];
+           }
+           foreach($cart->get_fees() as $fee){
+            $gross=(float)$fee->total+(float)$fee->tax;
+            if($fee->name==='5% extra jamón DOP Hidalgo de la Jara (redondo)')$actual['redondo']-=$gross;
+            elseif($fee->name==='5% extra jamón DOP Hidalgo de la Jara (rectangular)')$actual['rectangular']-=$gross;
+            elseif($fee->name==='5% extra Hidalgo de la Jara')$actual['paleta']-=$gross;
+            elseif($gross<0)throw new RuntimeException('Unexpected discount');
+           }
+           echo 'CART_ASSERT '.wp_json_encode(['rows'=>$rows,'expected'=>$want,'actual'=>$actual,'coupons'=>$cart->get_applied_coupons(),'coupon_discount'=>$cart->get_discount_total()],JSON_UNESCAPED_UNICODE)."\n";
+           if(count($rows)!==count($keys)||abs($want['redondo']-$actual['redondo'])>.04||abs($want['rectangular']-$actual['rectangular'])>.04||abs($want['paleta']-$actual['paleta'])>.04)throw new RuntimeException('Combined promotions not verified');
+          };
+          $check();
+          $coupon=new WC_Coupon('HIDALGO12');
+          if($coupon->get_id()&&$coupon->get_discount_type()==='percent'&&(float)$coupon->get_amount()===12.0){
+           if(!$cart->apply_coupon('HIDALGO12'))throw new RuntimeException('HIDALGO12 could not be applied to fixture');
+           $check(true);
+           if(!in_array('hidalgo12',$cart->get_applied_coupons(),true)||$cart->get_discount_total()<=0)throw new RuntimeException('Coupon did not remain active');
+           $cart->remove_coupon('HIDALGO12');
+           echo "HIDALGO12_STACK_VERIFIED\n";
+          }else echo "HIDALGO12_NOT_VERIFIED\n";
+          foreach($keys as $key=>$case)if(in_array($case[3],['redondo','rectangular'],true)){$cart->remove_cart_item($key);unset($keys[$key]);}
+          $check();
+          $cart->empty_cart(false);
+          echo "RECTANGULAR_ONLY_CART_VERIFIED\n";
+          PHP
+          for file in /tmp/emdo-hidalgo-repair/*.php; do php -l "$file"; done
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          SSH_PORT="$PORT"; if [ -z "$SSH_PORT" ]; then SSH_PORT=22; fi
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keyscan -T 15 -p "$SSH_PORT" -H "$HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          REMOTE="/tmp/emdo-hidalgo-repair-$GITHUB_RUN_ID"
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "mkdir -m 700 '$REMOTE'"
+          sshpass -e scp -P "$SSH_PORT" /tmp/emdo-hidalgo-repair/*.php "$USER@$HOST:$REMOTE/"
+          WP="/opt/plesk/php/8.2/bin/php -d memory_limit=768M /usr/local/bin/wp"
+          ROOT="/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs"
+          cleanup(){ sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "rm -f '$REMOTE/setup.php' '$REMOTE/test.php' '$REMOTE/paleta.php' '$REMOTE/jamon-rectangular.php'; rmdir '$REMOTE'" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "EMDO_REPAIR_SETUP='$REMOTE/setup.php' timeout 120 $WP eval-file '$REMOTE/setup.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-repair/setup.log
+          grep -q '^HIDALGO_REPAIR_SETUP_OK' /tmp/emdo-hidalgo-repair/setup.log
+          sshpass -e ssh -p "$SSH_PORT" "$USER@$HOST" "timeout 120 $WP eval-file '$REMOTE/test.php' --path='$ROOT' --allow-root" | tee /tmp/emdo-hidalgo-repair/test.log
+          grep -q '^RECTANGULAR_ONLY_CART_VERIFIED' /tmp/emdo-hidalgo-repair/test.log
