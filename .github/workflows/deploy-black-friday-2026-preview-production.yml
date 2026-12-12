@@ -1,4 +1,4 @@
-name: Deploy Black Friday 2026 preview to production
+name: Retire Black Friday and Cyber Monday 2026 in production
 
 on:
   push:
@@ -35,105 +35,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Verify scope, PHP syntax and preview files
+      - name: Validate retired campaign PHP
         shell: bash
         run: |
           set -Eeuo pipefail
           php -l mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq 'emdo_bf2026_is_hidalgo_piece' mu-plugins/emdo-black-friday-2026-preview.php
           php -l mu-plugins/emdo-home-black-friday-feature-20261112.php
-          grep -Fq 'data-emdo-bf26-home-feature="2026"' mu-plugins/emdo-home-black-friday-feature-20261112.php
-          grep -Fq 'the_content' mu-plugins/emdo-home-black-friday-feature-20261112.php
-          php -l elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq "return 'black-friday-2026' === emdo_bf2026_requested_path()" mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq "wp_safe_redirect( home_url( '/black-friday-2026/' ), 301" mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq 'vista-previa-black-friday-2026' mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq 'noindex, nofollow, noarchive' mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq 'id="bf26-overlay"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'BFEMDO' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'data-bf26-copy="BFMONTJAM"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-nuevos-productores"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-1957"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'data-bf26-copy="SINFILTRO"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'cosecha-26-27-sin-filtrar-aceite-de-oliva-virgen-extra-5l-extraccion-en-frio' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-chocolates-isabel"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-huerta-ana-mary"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-ikore-kofi"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-selectos-promo"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '–20<span>%</span>' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'BLACK FRIDAY · ESPECIALIDADES DE PATO' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'BLACK FRIDAY · CARNES DE TOLEDO' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'bf26-featured-producer__number' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'id="bf26-tolecarnes-promo"' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Envío gratuito a Madrid y Toledo' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'cinco promociones' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          for seller in tolecarnes quesos-pajarete selectos-de-castilla; do grep -Fq "id=\"bf26-$seller\"" elmercadodeorigen-child/templates/black-friday-2026-preview.php; done
-          grep -Fq 'cinco promociones' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          for code in SINFILTRO CHOCOISABEL BFANAMARY BFIKORE BFTOLECARNES BFPAJARETE BFSELECTOS; do grep -Fq "data-bf26-copy=\"$code\"" elmercadodeorigen-child/templates/black-friday-2026-preview.php; done
-          grep -Fq '.bf26-new-makers__grid' elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          grep -Fq 'tolecarnes-grill.jpg' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'selectos-foie.jpg' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'fotografías de ambientación de Tolecarnes y Selectos de Castilla son ilustrativas' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '2,5 % adicional' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'automáticamente en el carrito' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'medio morcón de regalo' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '400–500 g' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fiq 'fuet de regalo' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'bf26-offer__cashback' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Lanzamos el' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Black Friday acumulas un 2 % de cashback en todas tus compras' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '2 % de cashback durante Black Friday' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '<strong>2<span>%</span></strong>' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Los regalos y las mejoras de peso están sujetos' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre.' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre.' mu-plugins/emdo-home-black-friday-feature-20261112.php
-          ! grep -Fq 'todavía no se ha anunciado oficialmente' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq '1 % en tu monedero Club EMDO' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Ofertas que apetecen.' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Descubre las ofertas disponibles' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'emdo_bf2026_visible_sellers' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'data-bf26-visible-sellers=' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '15 % de descuento en todos los productos Montjam' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fiq 'dos productores' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fiq 'dos cupones' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fiq 'pedidos válidos' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'montjam-letra-pequena' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'Un sobre de chorizo + uno de salchichón' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'bf26-offer__coupon-row' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'bf26-hidalgo-benefits' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'jamon-de-bellota-100-iberico-con-dop-los-pedroches-brida-negra' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'bf26-offer__photobg--hidalgo-duo' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Hidalgo DOP / sin DOP: keep the producer caption in a dedicated top strip' elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          grep -Fq '7–7,5 kg' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq '7,5–8 kg' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'miniqueso Pajarete de 90 g' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'miniqueso Pajarete de 100 g' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'BF2026 v6' elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          ! grep -Fq 'Introduce el código' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'BFM2' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'BFEMDOM' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'jamones Montjam de bellota 100 % ibéricos' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Eq '7 kg o más|igual o superior a 7 kg|jamones de menos de 7 kg' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          grep -Fq 'Después de Black Friday, el cashback será del 1 %.' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          ! grep -Fq 'bf26-coupon-section' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          test -s elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          test -s elmercadodeorigen-child/assets/css/black-friday-2026-global-curtain.css
-          test -s .github/scripts/check-black-friday-2026-global-daily.cjs
-          grep -Fq 'emdo_bf2026_global_curtain_eligible' mu-plugins/emdo-black-friday-2026-preview.php
-          grep -Fq 'emdo_bf2026_curtain_last_seen' elmercadodeorigen-child/assets/js/black-friday-2026-preview.js
-          grep -Fq 'setHours(24, 0, 0, 0)' elmercadodeorigen-child/assets/js/black-friday-2026-preview.js
-          test -s elmercadodeorigen-child/assets/js/black-friday-2026-preview.js
-          test -s .github/scripts/check-black-friday-2026-fullbleed.cjs
-          grep -Fq 'bf26-club__wallet' elmercadodeorigen-child/templates/black-friday-2026-preview.php
-          test "$(grep -Fc 'bf26-campaign-stamp' elmercadodeorigen-child/templates/black-friday-2026-preview.php)" -eq 2
-          test "$(grep -Fc '<strong>BLACK<em>FRIDAY</em></strong>' elmercadodeorigen-child/templates/black-friday-2026-preview.php)" -eq 2
-          grep -Fq 'BF2026 v9' elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          grep -Fq 'width:100vw!important' elmercadodeorigen-child/assets/css/black-friday-2026-preview.css
-          ! grep -Eq 'wc_create_coupon|woocommerce_before_calculate_totals|wc_create_order' mu-plugins/emdo-black-friday-2026-preview.php
-          test -n "$HOST" && test -n "$USER" && test -n "$SSHPASS"
+          grep -Fq "emdo_2026_seasonal_campaign_enabled" mu-plugins/emdo-black-friday-2026-preview.php
+          grep -Fq "emdo_2026_seasonal_campaign_enabled" mu-plugins/emdo-home-black-friday-feature-20261112.php
 
-      - name: Upload only the dedicated six campaign files
+      - name: Upload only the two retired campaign modules
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -152,31 +63,8 @@ jobs:
           sshpass -e ssh $SSH "$USER@$HOST" "install -d -m 0700 '$STAGE'"
           sshpass -e scp $SCP mu-plugins/emdo-black-friday-2026-preview.php "$USER@$HOST:$STAGE/bootstrap.php"
           sshpass -e scp $SCP mu-plugins/emdo-home-black-friday-feature-20261112.php "$USER@$HOST:$STAGE/home-banner.php"
-          sshpass -e scp $SCP elmercadodeorigen-child/templates/black-friday-2026-preview.php "$USER@$HOST:$STAGE/landing.php"
-          sshpass -e scp $SCP elmercadodeorigen-child/assets/css/black-friday-2026-preview.css "$USER@$HOST:$STAGE/preview.css"
-          sshpass -e scp $SCP elmercadodeorigen-child/assets/css/black-friday-2026-global-curtain.css "$USER@$HOST:$STAGE/curtain.css"
-          sshpass -e scp $SCP elmercadodeorigen-child/assets/js/black-friday-2026-preview.js "$USER@$HOST:$STAGE/preview.js"
-          # Licensed commercial-use food photographs. Fetch resized JPEGs once in CI,
-          # then deploy them locally rather than hotlinking third-party CDNs.
-          # Unsplash license https://unsplash.com/license
-          # Unsplash photo https://unsplash.com/id/foto/steak-dimasak-di-atas-panggangan-dengan-penjepit-uRrKbxHiazE
-          # Pexels license https://www.pexels.com/license/
-          # Pexels photo https://www.pexels.com/photo/a-foie-gras-with-stainless-fork-on-a-ceramic-plate-6880221/
-          curl -fLsS --retry 3 --retry-delay 2 --max-time 50 \
-            'https://images.unsplash.com/photo-1709433420574-7e8b97952eed?fit=crop&w=1100&q=82' \
-            -o /tmp/emdo-tolecarnes-grill.jpg
-          curl -fLsS --retry 3 --retry-delay 2 --max-time 50 \
-            'https://images.pexels.com/photos/6880221/pexels-photo-6880221.jpeg?auto=compress&cs=tinysrgb&w=1100' \
-            -o /tmp/emdo-selectos-foie.jpg
-          for f in /tmp/emdo-tolecarnes-grill.jpg /tmp/emdo-selectos-foie.jpg; do
-            test "$(file -b --mime-type "$f")" = 'image/jpeg'
-            test "$(stat -c '%s' "$f")" -gt 10000
-            test "$(stat -c '%s' "$f")" -lt 1300000
-          done
-          sshpass -e scp $SCP /tmp/emdo-tolecarnes-grill.jpg "$USER@$HOST:$STAGE/tolecarnes-grill.jpg"
-          sshpass -e scp $SCP /tmp/emdo-selectos-foie.jpg "$USER@$HOST:$STAGE/selectos-foie.jpg"
 
-      - name: Deploy to production only with backup, rollback and live smoke test
+      - name: Retire the campaign using the existing production deployment
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -194,442 +82,65 @@ jobs:
           HOME_BANNER="$MU/emdo-home-black-friday-feature-20261112.php"
           DEST="$MU/emdo-black-friday-2026-preview"
           BACKUP="$HOME/.elmercado-rollbacks/black-friday-2026-preview/$RUN"
-          NEW="$MU/.emdo-bfpreview-new-$RUN"
           test -f "$ROOT/wp-config.php" && test -d "$MU" && test -x "$PHP"
-          for f in bootstrap.php landing.php home-banner.php; do "$PHP" -l "$STAGE/$f" >/dev/null; done
-          test -s "$STAGE/preview.js" && test -s "$STAGE/preview.css" && test -s "$STAGE/curtain.css"
-          test -s "$STAGE/tolecarnes-grill.jpg" && test -s "$STAGE/selectos-foie.jpg"
+          for f in bootstrap.php home-banner.php; do "$PHP" -l "$STAGE/$f"; done
           SITE="$("$PHP" -d memory_limit=512M "$WP" option get siteurl --path="$ROOT" --allow-root --skip-plugins --skip-themes)"
           case "$SITE" in
             https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
-            *) echo "WRONG_PRODUCTION_SITE $SITE"; exit 5 ;;
+            *) echo "WRONG_PRODUCTION_SITE"; exit 5 ;;
           esac
           install -d -m 0700 "$BACKUP"
-          HAD_MODULE=0
-          HAD_HOME_BANNER=0
-          HAD_ASSETS=0
-          CREATED_PAGE_ID=0
-          CHANGED=0
-          if [ -f "$MODULE" ]; then cp -p "$MODULE" "$BACKUP/previous-module.php"; HAD_MODULE=1; fi
-          if [ -f "$HOME_BANNER" ]; then cp -p "$HOME_BANNER" "$BACKUP/previous-home-banner.php"; HAD_HOME_BANNER=1; fi
-          if [ -d "$DEST" ]; then cp -a "$DEST" "$BACKUP/previous-assets"; HAD_ASSETS=1; fi
-          rollback() {
-            code=$?
-            trap - EXIT
-            if [ "$code" -ne 0 ] && [ "$CHANGED" -eq 1 ]; then
-              echo "ROLLING_BACK_BF_PREVIEW"
-              # Restore the original options if Montjam was activated in this run.
-              if [ -f "$BACKUP/montjam-visibility-before.json" ]; then
-                BF_PREP_BACKUP="$BACKUP" "$PHP" -d memory_limit=768M "$WP" eval '
-                  $state=json_decode(file_get_contents(getenv("BF_PREP_BACKUP")."/montjam-visibility-before.json"),true);
-                  if (is_array($state)) {
-                    if (!empty($state["present"])) {
-                      update_option("emdo_bf2026_visible_sellers",$state["value"],false);
-                    } else {
-                      delete_option("emdo_bf2026_visible_sellers");
-                    }
-                    delete_option("emdo_bf2026_montjam_launch_enabled_v1");
-                  }
-                ' --path="$ROOT" --allow-root >/dev/null 2>&1 || true
-              fi
-              # Restore the previous editorial seller list if the one-time
-              # Hidalgo-first preparation occurred in this run.
-              if [ -f "$BACKUP/seller-visibility-before.json" ]; then
-                BF_PREP_BACKUP="$BACKUP" "$PHP" -d memory_limit=768M "$WP" eval '
-                  $state=json_decode(file_get_contents(getenv("BF_PREP_BACKUP")."/seller-visibility-before.json"),true);
-                  if (is_array($state)) {
-                    if (!empty($state["present"])) {
-                      update_option("emdo_bf2026_visible_sellers",$state["value"],false);
-                    } else {
-                      delete_option("emdo_bf2026_visible_sellers");
-                    }
-                    delete_option("emdo_bf2026_hidalgo_first_launch_prepared_v1");
-                  }
-                ' --path="$ROOT" --allow-root >/dev/null 2>&1 || true
-              fi
-              rm -f "$MODULE"
-              if [ "$HAD_MODULE" -eq 1 ]; then cp -p "$BACKUP/previous-module.php" "$MODULE"; fi
-              rm -f "$HOME_BANNER"
-              if [ "$HAD_HOME_BANNER" -eq 1 ]; then cp -p "$BACKUP/previous-home-banner.php" "$HOME_BANNER"; fi
-              rm -rf "$DEST"
-              if [ "$HAD_ASSETS" -eq 1 ]; then cp -a "$BACKUP/previous-assets" "$DEST"; fi
-              if [ "$CREATED_PAGE_ID" -gt 0 ]; then
-                "$PHP" -d memory_limit=512M "$WP" post delete "$CREATED_PAGE_ID" --force --path="$ROOT" --allow-root >/dev/null 2>&1 || true
-              fi
-              # Restore the original slug if this deployment migrated the page.
-              if [ -s "$BACKUP/renamed-page-id" ]; then
-                OLD_PAGE_ID="$(cat "$BACKUP/renamed-page-id")"
-                if [[ "$OLD_PAGE_ID" =~ ^[0-9]+$ ]]; then
-                  "$PHP" -d memory_limit=768M "$WP" post update "$OLD_PAGE_ID" --post_name=vista-previa-black-friday-2026 --path="$ROOT" --allow-root >/dev/null 2>&1 || true
-                fi
-              fi
-              echo "BF_PREVIEW_ROLLBACK_COMPLETE"
-            fi
-            rm -rf "$NEW" "$STAGE"
-            exit "$code"
-          }
-          trap rollback EXIT
-          install -d -m 0755 "$NEW"
-          install -m 0644 "$STAGE/landing.php" "$NEW/landing.php"
-          install -m 0644 "$STAGE/preview.css" "$NEW/preview.css"
-          install -m 0644 "$STAGE/curtain.css" "$NEW/curtain.css"
-          install -m 0644 "$STAGE/preview.js" "$NEW/preview.js"
-          install -m 0644 "$STAGE/tolecarnes-grill.jpg" "$NEW/tolecarnes-grill.jpg"
-          install -m 0644 "$STAGE/selectos-foie.jpg" "$NEW/selectos-foie.jpg"
-          CHANGED=1
-          rm -rf "$DEST"
-          mv "$NEW" "$DEST"
+          if [ -f "$MODULE" ]; then cp -p "$MODULE" "$BACKUP/previous-module.php"; fi
+          if [ -f "$HOME_BANNER" ]; then cp -p "$HOME_BANNER" "$BACKUP/previous-home-banner.php"; fi
+          wpcli(){ "$PHP" -d memory_limit=768M "$WP" "$@" --path="$ROOT" --allow-root; }
+          wpcli eval 'foreach(array("cyber-monday-2026","black-friday-2026","vista-previa-black-friday-2026") as $slug){$p=get_page_by_path($slug,OBJECT,"page");if($p)echo wp_json_encode(array("ID"=>$p->ID,"post_status"=>$p->post_status,"slug"=>$slug)).PHP_EOL;} echo wp_json_encode(array("campaign_enabled"=>get_option("emdo_2026_seasonal_campaign_enabled",null))).PHP_EOL;' > "$BACKUP/page-status-before.jsonl"
+          # The two source modules already default to inactive. Preserve their
+          # assets and previous versions; do not touch prices, coupons or carts.
+          wpcli option update emdo_2026_seasonal_campaign_enabled no
+          wpcli option update emdo_cm2026_global_curtain_enabled no
+          wpcli option update emdo_bf2026_global_curtain_enabled no
           install -m 0644 "$STAGE/bootstrap.php" "$MODULE"
           install -m 0644 "$STAGE/home-banner.php" "$HOME_BANNER"
-          "$PHP" -l "$MODULE" >/dev/null
-          "$PHP" -l "$HOME_BANNER" >/dev/null
-          "$PHP" -d memory_limit=768M "$WP" eval '
-            if (!function_exists("emdo_bf2026_production_preview_route") || !function_exists("emdo_bf26_home_banner_html")) { exit(9); }
-            echo "BF_PREVIEW_AND_HOME_BANNER_ACTIVE\n";
-          ' --path="$ROOT" --allow-root
-          # Prepare ONLY the initial Hidalgo product lineup now, once.
-          # The marker prevents future deployments from hiding producers
-          # deliberately re-enabled in WordPress after the launch.
-          # This does not activate any coupon, cashback or cart rule.
-          BF_PREP_BACKUP="$BACKUP" "$PHP" -d memory_limit=768M "$WP" eval '
-            $key="emdo_bf2026_visible_sellers";
-            $marker="emdo_bf2026_hidalgo_first_launch_prepared_v1";
-            if ("yes" !== get_option($marker,"")) {
-              $previous=get_option($key,null);
-              $backup=array("present"=>null!==$previous,"value"=>$previous);
-              $file=getenv("BF_PREP_BACKUP")."/seller-visibility-before.json";
-              if (false===file_put_contents($file,wp_json_encode($backup))) {
-                fwrite(STDERR,"UNABLE_TO_BACKUP_BF_SELLER_VISIBILITY\n");
-                exit(22);
+          wpcli eval '
+            foreach(array("cyber-monday-2026","black-friday-2026","vista-previa-black-friday-2026") as $slug){
+              $p=get_page_by_path($slug,OBJECT,"page");
+              if(!$p){if($slug==="cyber-monday-2026")throw new RuntimeException("Cyber Monday page missing");continue;}
+              if(in_array($p->post_status,array("publish","future","private"),true)){
+                $r=wp_update_post(array("ID"=>$p->ID,"post_status"=>"draft"),true);
+                if(is_wp_error($r))throw new RuntimeException($r->get_error_message());
               }
-              update_option($key,array("hidalgo"),false);
-              update_option($marker,"yes",false);
-              if (array("hidalgo")!==get_option($key,array())) {
-                fwrite(STDERR,"BF_HIDALGO_ONLY_CONFIGURATION_FAILED\n");
-                exit(23);
-              }
-              echo "BF2026_INITIAL_VISIBLE_SELLERS=hidalgo\n";
-            } else {
-              echo "BF2026_INITIAL_LINEUP_PREPARED_PREVIOUSLY\n";
-              echo "BF2026_VISIBLE_SELLERS=".implode(",",(array)get_option($key,array("hidalgo")))."\n";
+              $status=get_post_status($p->ID);
+              if(in_array($status,array("publish","future","private"),true))throw new RuntimeException("Page not retired: ".$slug);
+              echo $slug."=".$status.PHP_EOL;
             }
-          ' --path="$ROOT" --allow-root
-          # Montjam joins Hidalgo now that the seller campaign has been approved.
-          # This one-time change persists in WordPress and does not touch coupons,
-          # product prices, cart discounts, shipping or gift fulfillment.
-          BF_PREP_BACKUP="$BACKUP" "$PHP" -d memory_limit=768M "$WP" eval '
-            $key="emdo_bf2026_visible_sellers";
-            $marker="emdo_bf2026_montjam_launch_enabled_v1";
-            $expected=array("hidalgo","montjam");
-            if ("yes" !== get_option($marker,"")) {
-              $previous=get_option($key,null);
-              $backup=array("present"=>null!==$previous,"value"=>$previous);
-              $file=getenv("BF_PREP_BACKUP")."/montjam-visibility-before.json";
-              if (false===file_put_contents($file,wp_json_encode($backup))) {
-                fwrite(STDERR,"UNABLE_TO_BACKUP_BF_MONTJAM_VISIBILITY\n");
-                exit(24);
-              }
-              update_option($key,$expected,false);
-              if ($expected !== array_values((array)get_option($key,array()))) {
-                fwrite(STDERR,"BF_MONTJAM_VISIBILITY_UPDATE_FAILED\n");
-                exit(25);
-              }
-              update_option($marker,"yes",false);
-              echo "BF2026_MONTJAM_ACTIVATED\n";
-            }
-            $visible=array_values((array)get_option($key,$expected));
-            if (!in_array("hidalgo",$visible,true) || !in_array("montjam",$visible,true)) {
-              fwrite(STDERR,"BF_MONTJAM_NOT_VISIBLE\n");
-              exit(26);
-            }
-            echo "BF2026_VISIBLE_SELLERS=".implode(",",$visible)."\n";
-          ' --path="$ROOT" --allow-root
-          # Read-only coupon readiness audit. Do not publish/enable the coupon.
-          "$PHP" -d memory_limit=768M "$WP" eval '
-            if (!class_exists("WC_Coupon") || !function_exists("wc_get_coupon_id_by_code")) {
-              echo "BFEMDO_PRELAUNCH_AUDIT=WOOCOMMERCE_NOT_LOADED\n";
-            } else {
-              $id=(int)wc_get_coupon_id_by_code("BFEMDO");
-              if (!$id) {
-                echo "BFEMDO_PRELAUNCH_AUDIT=NOT_FOUND\n";
-              } else {
-                $coupon=new WC_Coupon($id);
-                $post=get_post($id);
-                $expiry=$coupon->get_date_expires();
-                echo "BFEMDO_PRELAUNCH_AUDIT=".wp_json_encode(array(
-                  "post_status"=>$post?$post->post_status:"unknown",
-                  "discount_type"=>$coupon->get_discount_type(),
-                  "amount"=>$coupon->get_amount(),
-                  "expires"=>$expiry?$expiry->date("Y-m-d H:i:s"):"none",
-                  "restricted_products"=>count($coupon->get_product_ids()),
-                  "restricted_categories"=>count($coupon->get_product_categories()),
-                  "excluded_products"=>count($coupon->get_excluded_product_ids()),
-                  "usage_limit"=>$coupon->get_usage_limit(),
-                  "usage_count"=>$coupon->get_usage_count(),
-                ))."\n";
-              }
-            }
-          ' --path="$ROOT" --allow-root
-          # Keep the same WordPress page ID and native header/cart.
-          # Migrate the old slug once; refuse collision with another page.
-          PAGE_RESULT="$(BF_PREP_BACKUP="$BACKUP" "$PHP" -d memory_limit=768M "$WP" eval '
-            $slug = "black-friday-2026";
-            $old_slug = "vista-previa-black-friday-2026";
-            $page = get_page_by_path($slug, OBJECT, "page");
-            $legacy = get_page_by_path($old_slug, OBJECT, "page");
-            if ($page instanceof WP_Post) {
-              if ("publish" !== $page->post_status) {
-                fwrite(STDERR,"Canonical page exists but is not published: refusing override\n");
-                exit(12);
-              }
-              if ($legacy instanceof WP_Post && (int)$legacy->ID !== (int)$page->ID) {
-                fwrite(STDERR,"Canonical and legacy pages both exist: refusing duplicate migration\n");
-                exit(14);
-              }
-              echo "EMDO_BF_PAGE_STATE=EXISTING:" . $page->ID . "\n";
-            } elseif ($legacy instanceof WP_Post) {
-              if ("publish" !== $legacy->post_status) {
-                fwrite(STDERR,"Legacy page exists but is not published: refusing override\n");
-                exit(15);
-              }
-              if (false===file_put_contents(getenv("BF_PREP_BACKUP")."/renamed-page-id",(string)$legacy->ID)) {
-                fwrite(STDERR,"Unable to back up legacy WordPress page ID\n");
-                exit(16);
-              }
-              $id=wp_update_post(array("ID"=>$legacy->ID,"post_name"=>$slug),true);
-              if (is_wp_error($id) || (int)$id!==(int)$legacy->ID || get_post_field("post_name",$id)!==$slug) {
-                fwrite(STDERR,"Unable to migrate Black Friday page slug\n");
-                exit(17);
-              }
-              echo "EMDO_BF_PAGE_STATE=RENAMED:" . $id . "\n";
-            } else {
-              $id = wp_insert_post(array(
-                "post_type" => "page",
-                "post_status" => "publish",
-                "post_name" => $slug,
-                "post_title" => "Black Friday 2026",
-                "post_content" => "",
-                "comment_status" => "closed",
-                "ping_status" => "closed",
-              ), true);
-              if (is_wp_error($id) || !$id || get_post_field("post_name",$id)!==$slug) {
-                fwrite(STDERR,"Unable to create canonical Black Friday page\n");
-                exit(13);
-              }
-              echo "EMDO_BF_PAGE_STATE=CREATED:" . $id . "\n";
-            }
-          ' --path="$ROOT" --allow-root)"
-          PAGE_TOKEN="$(printf '%s\n' "$PAGE_RESULT" | grep '^EMDO_BF_PAGE_STATE=' | tail -n 1)"
-          case "$PAGE_TOKEN" in
-            EMDO_BF_PAGE_STATE=CREATED:*) CREATED_PAGE_ID="${PAGE_TOKEN##*:}" ;;
-            EMDO_BF_PAGE_STATE=RENAMED:*|EMDO_BF_PAGE_STATE=EXISTING:*) ;;
-            *) echo "UNEXPECTED_PAGE_CREATION_STATUS"; exit 14 ;;
-          esac
-          echo "$PAGE_TOKEN"
-          test "$("$PHP" -d memory_limit=512M "$WP" post get "${PAGE_TOKEN##*:}" --field=post_name --path="$ROOT" --allow-root)" = "black-friday-2026"
-          # The themed homepage has TWO caches: transient + static file.
-          # Deleting only index.html recreates it from an old transient.
-          # Always call the theme's canonical invalidation API first.
-          "$PHP" -d memory_limit=768M "$WP" eval '
-            if(!function_exists("elmercado_flush_home_cache") ||
-               !function_exists("elmercado_home_cache_key")){
-              fwrite(STDERR,"BF_HOME_CACHE_FLUSH_API_MISSING\n");exit(41);
-            }
-            $key=elmercado_home_cache_key();
-            elmercado_flush_home_cache();
-            if(false!==get_transient($key)){
-              fwrite(STDERR,"BF_HOME_TRANSIENT_STILL_CACHED\n");exit(42);
-            }
-            echo "BF_HOME_THEME_TRANSIENT_AND_STATIC_FLUSHED\n";
-          ' --path="$ROOT" --allow-root
-          # The shop has custom HTML early caches (advanced-cache.php)
-          # which serve old pages BEFORE WordPress loads any new MU plugin.
-          # Invalidate only rebuildable HTML, preserving .lock files,
-          # product data, object caches and customer sessions.
+            if(function_exists("elmercado_flush_home_cache"))elmercado_flush_home_cache();
+            if(function_exists("rocket_clean_domain"))rocket_clean_domain();
+          '
           HTML_CACHE="$ROOT/wp-content/uploads"
           for cache_dir in "$HTML_CACHE/elmercado-home-static" "$HTML_CACHE/elmercado-hot-static-v1" "$HTML_CACHE/elmercado-product-static-v1" "$HTML_CACHE/elmercado-category-static-v1"; do
             if [ -d "$cache_dir" ]; then
               find "$cache_dir" -maxdepth 1 -type f -name '*.html' -delete
             fi
           done
-          echo "BF2026_STALE_EARLY_HTML_CACHES_CLEARED"
-          CODE="$(curl -sSL --retry 3 --max-time 45 -A 'Mozilla/5.0 EMDO BF Preview' -D "/tmp/bf-preview-$RUN.headers" -o "/tmp/bf-preview-$RUN.html" -w '%{http_code}' "https://www.elmercadodeorigen.com/black-friday-2026/?verify=$RUN")"
-          test "$CODE" = 200
-          grep -Fq 'id="bf26-overlay"' "/tmp/bf-preview-$RUN.html"
-          # A regular public shop page must contain the daily global curtain,
-          # but never load the heavyweight landing layout stylesheet.
-          GLOBAL_CODE="$(curl -sSL --retry 3 --max-time 45 -A 'Mozilla/5.0 EMDO BF Global' -o "/tmp/bf-global-$RUN.html" -w '%{http_code}' "https://www.elmercadodeorigen.com/")"
-          test "$GLOBAL_CODE" = 200
-          grep -Fq 'id="bf26-overlay"' "/tmp/bf-global-$RUN.html"
-          test "$(grep -oF 'data-emdo-bf26-home-feature="2026"' "/tmp/bf-global-$RUN.html" | wc -l)" -eq 1
-          grep -Fq 'Este Black Friday' "/tmp/bf-global-$RUN.html"
-          grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre.' "/tmp/bf-global-$RUN.html"
-          grep -Fq 'Las ofertas finalizan el domingo 29 de noviembre.' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Ver todas las promociones' "/tmp/bf-global-$RUN.html"
-          ! grep -Fq 'Las primeras ofertas' "/tmp/bf-global-$RUN.html"
-          "$PHP" -d memory_limit=768M "$WP" eval '
-            if(!function_exists("emdo_bf26_home_banner_html"))exit(21);
-            echo "BF_HOME_BANNER_MU_PLUGIN_LOADED\n";
-          ' --path="$ROOT" --allow-root
-          grep -Fq 'curtain.css' "/tmp/bf-global-$RUN.html"
-          grep -Fq '/black-friday-2026/' "/tmp/bf-global-$RUN.html"
-          ! grep -Fq 'class="bf26-offer bf26-offer--montjam"' "/tmp/bf-global-$RUN.html"
-          LEGACY_REDIRECT="$(curl -sS --retry 2 --max-time 30 -o /dev/null -w '%{http_code}|%{redirect_url}' "https://www.elmercadodeorigen.com/vista-previa-black-friday-2026/?legacy_verify=$RUN")"
-          case "$LEGACY_REDIRECT" in
-            "301|https://www.elmercadodeorigen.com/black-friday-2026/"|"301|https://elmercadodeorigen.com/black-friday-2026/") ;;
-            *) echo "WRONG_LEGACY_BF_REDIRECT $LEGACY_REDIRECT"; exit 18 ;;
-          esac
-          test "$(grep -oF 'bf26-campaign-stamp' "/tmp/bf-preview-$RUN.html" | wc -l)" -ge 2
-          test "$(grep -oF '<strong>BLACK<em>FRIDAY</em></strong>' "/tmp/bf-preview-$RUN.html" | wc -l)" -eq 2
-          # The page may have one or more visible sellers. Do not require
-          # Montjam once its editorial card is hidden for the initial launch.
-          grep -Fq 'data-bf26-visible-sellers="hidalgo,montjam"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'data-bf26-seller="hidalgo"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'data-bf26-seller="montjam"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'id="bf26-nuevos-productores"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'id="bf26-1957"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'cinco promociones' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'id="bf26-selectos-promo"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq '–20<span>%</span>' "/tmp/bf-preview-$RUN.html"
-          grep -Fq '20 % de descuento en todos sus productos' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'id="bf26-tolecarnes-promo"' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Envío gratuito a Madrid y Toledo' "/tmp/bf-preview-$RUN.html"
-          for seller in tolecarnes quesos-pajarete selectos-de-castilla; do grep -Fq "id=\"bf26-$seller\"" "/tmp/bf-preview-$RUN.html"; done
-          for code in SINFILTRO CHOCOISABEL BFANAMARY BFIKORE BFTOLECARNES BFPAJARETE BFSELECTOS; do grep -Fq "data-bf26-copy=\"$code\"" "/tmp/bf-preview-$RUN.html"; done
-          if [ -f "$BACKUP/seller-visibility-before.json" ]; then
-            grep -Fq 'data-bf26-visible-sellers="hidalgo"' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'data-bf26-seller="hidalgo"' "/tmp/bf-preview-$RUN.html"
-            ! grep -Fq 'data-bf26-seller="montjam"' "/tmp/bf-preview-$RUN.html"
-          fi
-          grep -Fq 'bf26-offer__cashback' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Black Friday acumulas un 2 % de cashback en todas tus compras' "/tmp/bf-preview-$RUN.html"
-          grep -Fq '<strong>2<span>%</span></strong>' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Los regalos y las mejoras de peso están sujetos' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Ofertas que apetecen.' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Descubre las ofertas disponibles' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fiq 'dos productores' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fiq 'dos cupones' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fiq 'pedidos válidos' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'Un sobre de chorizo + uno de salchichón' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'miniqueso Pajarete de 100 g' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'Introduce el código' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'BFM2' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'BFEMDOM' "/tmp/bf-preview-$RUN.html"
-          grep -Fq 'Después de Black Friday, el cashback será del 1 %.' "/tmp/bf-preview-$RUN.html"
-          ! grep -Fq 'bf26-coupon-section' "/tmp/bf-preview-$RUN.html"
-          if grep -Fq 'data-bf26-seller="hidalgo"' "/tmp/bf-preview-$RUN.html"; then
-            grep -Fq 'data-bf26-copy="BFEMDO"' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'bf26-hidalgo-benefits' "/tmp/bf-preview-$RUN.html"
-            grep -Fq '7–7,5 kg' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'JAMÓN SIN DOP' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'JAMÓN CON DOP' "/tmp/bf-preview-$RUN.html"
-            test "$(grep -oF 'class="bf26-hidalgo-piece"' "/tmp/bf-preview-$RUN.html" | wc -l)" -eq 2
-            grep -Fq '7,5–8 kg' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'miniqueso Pajarete de 90 g' "/tmp/bf-preview-$RUN.html"
-          fi
-          if grep -Fq 'data-bf26-seller="montjam"' "/tmp/bf-preview-$RUN.html"; then
-            grep -Fq '15 % de descuento en todos los productos Montjam' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'data-bf26-copy="BFMONTJAM"' "/tmp/bf-preview-$RUN.html"
-            grep -Fq '2,5 % adicional' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'jamones Montjam de bellota 100 % ibéricos' "/tmp/bf-preview-$RUN.html"
-            ! grep -Eq '7 kg o más|igual o superior a 7 kg|jamones de menos de 7 kg' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'automáticamente en el carrito' "/tmp/bf-preview-$RUN.html"
-            grep -Fq 'medio morcón de regalo' "/tmp/bf-preview-$RUN.html"
-            grep -Fq '400–500 g' "/tmp/bf-preview-$RUN.html"
-            ! grep -Fiq 'fuet de regalo' "/tmp/bf-preview-$RUN.html"
-          fi
-          # Native site header / nav / cart / footer: this must be a real shop page.
-          grep -Eiq 'class="[^"]*site-header' "/tmp/bf-preview-$RUN.html"
-          grep -Eiq 'main-navigation|primary-navigation' "/tmp/bf-preview-$RUN.html"
-          grep -Eiq 'shopping-cart|cart-contents|shop-cart-count|cart-count' "/tmp/bf-preview-$RUN.html"
-          grep -Eiq '<footer|site-footer' "/tmp/bf-preview-$RUN.html"
-          grep -Eiq '^x-robots-tag:.*noindex' "/tmp/bf-preview-$RUN.headers"
-          ! grep -Eiq 'Fatal error:|Parse error:|Uncaught Error:|critical error on this website' "/tmp/bf-preview-$RUN.html"
-          rm -f "/tmp/bf-preview-$RUN.html" "/tmp/bf-preview-$RUN.headers" "/tmp/bf-global-$RUN.html"
-          CHANGED=0
-          echo "BF_PREVIEW_PRODUCTION_OK"
+          echo "CAMPAIGN_MODULES_UPDATED_AND_PAGES_RETIRED"
           echo "BACKUP=$BACKUP"
           REMOTE
 
-      - name: Recheck production route and static resources
+      - name: Verify the public campaign is gone (do not republish on verification failure)
         shell: bash
         run: |
           set -Eeuo pipefail
-          URL="https://www.elmercadodeorigen.com/black-friday-2026/?final_verify=$GITHUB_RUN_ID"
-          curl -fsSL --retry 2 --max-time 45 -A 'Mozilla/5.0 EMDO BF' "$URL" -o /tmp/bf-preview-live.html
-          grep -Fq 'id="bf26-overlay"' /tmp/bf-preview-live.html
-          grep -Fq 'data-bf26-visible-sellers="hidalgo,montjam"' /tmp/bf-preview-live.html
-          grep -Fq 'data-bf26-seller="hidalgo"' /tmp/bf-preview-live.html
-          grep -Fq 'data-bf26-seller="montjam"' /tmp/bf-preview-live.html
-          grep -Fq 'id="bf26-nuevos-productores"' /tmp/bf-preview-live.html
-          grep -Fq 'id="bf26-1957"' /tmp/bf-preview-live.html
-          grep -Fq 'cinco promociones' /tmp/bf-preview-live.html
-          grep -Fq 'id="bf26-selectos-promo"' /tmp/bf-preview-live.html
-          grep -Fq '–20<span>%</span>' /tmp/bf-preview-live.html
-          grep -Fq '20 % de descuento en todos sus productos' /tmp/bf-preview-live.html
-          grep -Fq 'id="bf26-tolecarnes-promo"' /tmp/bf-preview-live.html
-          grep -Fq 'Envío gratuito a Madrid y Toledo' /tmp/bf-preview-live.html
-          for seller in tolecarnes quesos-pajarete selectos-de-castilla; do grep -Fq "id=\"bf26-$seller\"" /tmp/bf-preview-live.html; done
-          for code in SINFILTRO CHOCOISABEL BFANAMARY BFIKORE BFTOLECARNES BFPAJARETE BFSELECTOS; do grep -Fq "data-bf26-copy=\"$code\"" /tmp/bf-preview-live.html; done
-          grep -Fq 'tolecarnes-grill.jpg' /tmp/bf-preview-live.html
-          grep -Fq 'selectos-foie.jpg' /tmp/bf-preview-live.html
-          grep -Fq 'medio morcón de regalo' /tmp/bf-preview-live.html
-          grep -Fq 'jamones Montjam de bellota 100 % ibéricos' /tmp/bf-preview-live.html
-          ! grep -Eq '7 kg o más|igual o superior a 7 kg|jamones de menos de 7 kg' /tmp/bf-preview-live.html
-          grep -Fq '400–500 g' /tmp/bf-preview-live.html
-          ! grep -Fiq 'fuet de regalo' /tmp/bf-preview-live.html
-          grep -Fq 'emdo-bf2026-preview' /tmp/bf-preview-live.html
-          grep -Eiq 'class="[^"]*site-header' /tmp/bf-preview-live.html
-          grep -Eiq 'shopping-cart|cart-contents|shop-cart-count|cart-count' /tmp/bf-preview-live.html
-          curl -fsSIL --max-time 30 'https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-black-friday-2026-preview/preview.css' >/dev/null
-          curl -fsSIL --max-time 30 'https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-black-friday-2026-preview/curtain.css' >/dev/null
-          curl -fsSIL --max-time 30 'https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-black-friday-2026-preview/preview.js' >/dev/null
-          curl -fsSIL --max-time 30 'https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-black-friday-2026-preview/tolecarnes-grill.jpg' >/dev/null
-          curl -fsSIL --max-time 30 'https://www.elmercadodeorigen.com/wp-content/mu-plugins/emdo-black-friday-2026-preview/selectos-foie.jpg' >/dev/null
-          echo "BLACK_FRIDAY_PREVIEW_PUBLIC_VERIFIED"
-
-      - name: Verify 320/360/390/768/1440 px viewport cards, full-bleed sections and native shop shell
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          npm install --no-save --no-audit --no-fund playwright-core@1.56.1 >/dev/null
-          export CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
-          test -n "$CHROME"
-          node .github/scripts/check-black-friday-2026-fullbleed.cjs
-
-      - name: Verify daily curtain on home and categories, 320/360/390/768/1440 px
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          export CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
-          test -n "$CHROME"
-          node .github/scripts/check-black-friday-2026-global-daily.cjs
-
-      - name: Upload optional browser snapshots for review
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: black-friday-2026-visual-${{ github.run_id }}
-          path: /tmp/black-friday-2026-*.png
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Report deploy result to GitHub
-        if: always()
-        shell: bash
-        env:
-          GITHUB_TOKEN_FOR_STATUS: ${{ github.token }}
-          DEPLOY_RESULT: ${{ job.status }}
-        run: |
-          set -Eeuo pipefail
-          if [ "$DEPLOY_RESULT" = "success" ]; then
-            PAYLOAD='{"state":"success","context":"emdo/black-friday-preview-production","description":"Black Friday preview published and verified on www"}'
-          else
-            PAYLOAD='{"state":"failure","context":"emdo/black-friday-preview-production","description":"Production deploy or public verification failed; inspect workflow"}'
-          fi
-          curl -fsS --retry 3 -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GITHUB_TOKEN_FOR_STATUS" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d "$PAYLOAD" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" >/dev/null
+          BASE='https://www.elmercadodeorigen.com'
+          for slug in cyber-monday-2026 black-friday-2026 vista-previa-black-friday-2026; do
+            code="$(curl -sSL --retry 2 --max-time 45 -o /tmp/campaign-retired.html -w '%{http_code}' "$BASE/$slug/?verify=$GITHUB_RUN_ID")"
+            echo "$slug HTTP $code"
+            test "$code" = 404
+          done
+          for url in "$BASE/" "$BASE/?verify=$GITHUB_RUN_ID" "$BASE/tienda/?verify=$GITHUB_RUN_ID"; do
+            curl -fsSL --retry 2 --max-time 45 "$url" -o /tmp/campaign-public.html
+            if grep -Eiq 'id="bf26-overlay"|data-emdo-bf26-home-feature|emdo-bf26-piece-badge|/cyber-monday-2026/' /tmp/campaign-public.html; then
+              echo "Campaign marker still present: $url"
+              exit 1
+            fi
+          done
+          echo CYBER_MONDAY_RETIRED_VERIFIED
