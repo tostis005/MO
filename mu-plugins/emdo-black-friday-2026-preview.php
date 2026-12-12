@@ -12,6 +12,29 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+// The 2026 seasonal campaign has ended. Keep the historical implementation
+// available for review, but do not register its public promotional hooks.
+if ( 'yes' !== get_option( 'emdo_2026_seasonal_campaign_enabled', 'no' ) ) {
+	add_action( 'template_redirect', static function (): void {
+		$uri = (string) wp_unslash( $_SERVER['REQUEST_URI'] ?? '' );
+		$path = trim( (string) wp_parse_url( $uri, PHP_URL_PATH ), '/' );
+		if ( ! preg_match( '~^(?:en/)?(?:cyber-monday-2026|black-friday-2026|vista-previa-black-friday-2026)$~i', $path ) ) {
+			return;
+		}
+		global $wp_query;
+		if ( $wp_query instanceof WP_Query ) {
+			$wp_query->set_404();
+		}
+		status_header( 404 );
+		nocache_headers();
+		header( 'X-Robots-Tag: noindex', true );
+		remove_action( 'template_redirect', 'redirect_canonical' );
+		remove_action( 'template_redirect', 'wp_old_slug_redirect' );
+	}, -1000 );
+	return;
+}
+
+
 /**
  * La landing ya utiliza la URL definitiva /black-friday-2026/.
  * La landing mantiene su URL definitiva y su estructura separada.

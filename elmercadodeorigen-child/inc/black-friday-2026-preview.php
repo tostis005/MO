@@ -7,6 +7,12 @@
  */
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
+// Retired campaign: keep the old preview unavailable by default.
+if ( 'yes' !== get_option( 'emdo_2026_seasonal_campaign_enabled', 'no' ) ) {
+	return;
+}
+
+
 function emdo_bf2026_is_preview(): bool {
 	if ( is_admin() ) { return false; }
 	$raw  = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
