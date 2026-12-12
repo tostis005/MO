@@ -1,0 +1,143 @@
+name: Validate and deploy local registration guard
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-registration-guard-20261212.yml'
+      - 'mu-plugins/emdo-registration-guard-20261212.php'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-registration-guard
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax and synthetic regression tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          php -l mu-plugins/emdo-registration-guard-20261212.php
+          cat >/tmp/emdo-registration-test.php <<'PHP'
+          <?php
+          define('ABSPATH', '/fake/');
+          define('DAY_IN_SECONDS', 86400);
+          $hooks = $options = $transients = array();
+          function add_action($name,$callback,$priority=10,$args=1) { $GLOBALS['hooks'][$name]=$callback; }
+          function add_filter($name,$callback,$priority=10,$args=1) { add_action($name,$callback,$priority,$args); }
+          function wp_generate_password($length,$special=false,$extra=false) { return str_repeat('A',$length); }
+          function wp_salt($scheme) { return 'synthetic-only-test-key-' . $scheme; }
+          function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
+          function set_transient($key,$value,$ttl) { $GLOBALS['transients'][$key]=$value; }
+          function get_option($key,$default=false) { return $GLOBALS['options'][$key] ?? $default; }
+          function update_option($key,$value,$autoload=false) { $GLOBALS['options'][$key]=$value; }
+          function wp_unslash($value) { return stripslashes($value); }
+          function __($value,$domain) { return $value; }
+          function esc_attr($value) { return htmlspecialchars($value,ENT_QUOTES); }
+          class WP_Error { public $codes=[]; function add($code,$message) { $this->codes[]=$code; } }
+          function check($condition,$name) { if (!$condition) { throw new RuntimeException($name); } }
+          require $argv[1];
+          $now=time();
+          $token=emdo_rg_token('woo',$now-10);
+          check(emdo_rg_token_state('woo',$token,$now)==='valid','valid token');
+          check(emdo_rg_token_state('native',$token,$now)==='missing_or_invalid','wrong scope');
+          check(emdo_rg_token_state('woo',emdo_rg_token('woo',$now),$now)==='fast','fast token');
+          check(emdo_rg_token_state('woo',emdo_rg_token('woo',$now-86401),$now)==='missing_or_invalid','stale token');
+          check(emdo_rg_token_state('woo',$token.'x',$now)==='missing_or_invalid','tampered token');
+          check(emdo_rg_decision('valid',false,0)==='allow','ordinary customer');
+          check(emdo_rg_decision('fast',false,0)==='allow','fast customer');
+          check(emdo_rg_decision('missing_or_invalid',false,1)==='allow','stale cache');
+          check(emdo_rg_decision('valid',true,0)==='honeypot','filled honeypot');
+          check(emdo_rg_decision('missing_or_invalid',false,31)==='rate','repeated invalid submissions');
+          check(emdo_rg_bad_token_attempts('127.0.0.1',$now)===0,'proxy exclusion');
+          check(emdo_rg_bad_token_attempts('8.8.8.8',$now)===1,'first public IP');
+          check(emdo_rg_bad_token_attempts('8.8.8.8',$now)===2,'second public IP');
+          check(!isset($hooks['woocommerce_registration_errors']),'checkout shared filter untouched');
+          $_SERVER['REQUEST_METHOD']='POST';
+          $_POST=['register'=>'1','emdo_rg_token'=>$token,'emdo_rg_reference'=>'filled'];
+          $errors=$hooks['woocommerce_process_registration_errors'](new WP_Error());
+          check(count($errors->codes)===1,'standalone bot blocked');
+          $_POST['woocommerce-process-checkout-nonce']='synthetic';
+          $errors=$hooks['woocommerce_process_registration_errors'](new WP_Error());
+          check(!$errors->codes,'checkout unaffected');
+          $_POST=['register'=>'1','emdo_rg_token'=>$token,'emdo_rg_reference'=>''];
+          check(!$hooks['woocommerce_process_registration_errors'](new WP_Error())->codes,'standalone user allowed');
+          $_POST=[]; $GLOBALS['pagenow']='wp-admin.php'; $_REQUEST=[];
+          check(!$hooks['registration_errors'](new WP_Error())->codes,'admin unaffected');
+          ob_start(); $hooks['woocommerce_register_form'](); $html=ob_get_clean();
+          check(str_contains($html,'emdo_rg_token') && str_contains($html,'hidden'),'form fields present');
+          echo "SYNTHETIC_TESTS_OK\n";
+          PHP
+          php /tmp/emdo-registration-test.php "$PWD/mu-plugins/emdo-registration-guard-20261212.php"
+      - name: Deploy only to verified production host with rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          scp=(scp -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -P "$port")
+          remote="/tmp/emdo-registration-${GITHUB_RUN_ID}.php"
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'true'
+          sshpass -e "${scp[@]}" mu-plugins/emdo-registration-guard-20261212.php "$USER@$HOST:$remote"
+          trap 'sshpass -e "${ssh[@]}" "$USER@$HOST" "rm -f -- $remote" >/dev/null 2>&1 || true' EXIT
+          sshpass -e "${ssh[@]}" "$USER@$HOST" "sh -s -- '$remote'" <<'REMOTE'
+          set -eu
+          source="$1"
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          dest="$root/wp-content/mu-plugins/emdo-registration-guard-20261212.php"
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          test -d "$root/wp-content/mu-plugins"
+          url=$("$php" -d memory_limit=512M "$wp" option get siteurl --path="$root" --skip-plugins --skip-themes --allow-root)
+          case "$url" in
+            https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
+            *) echo 'Unknown site; refusing deployment'; exit 5 ;;
+          esac
+          "$php" -l "$source"
+          verify() {
+            "$php" -d memory_limit=512M "$wp" eval '
+              if (!defined("EMDO_REG_GUARD_VERSION") || !class_exists("WooCommerce") || !has_action("woocommerce_register_form") || !has_filter("woocommerce_process_registration_errors")) { exit(4); }
+              $token=emdo_rg_token("woo",time()-10);
+              if (emdo_rg_token_state("woo",$token)!=="valid" || emdo_rg_decision("valid",false,0)!=="allow" || emdo_rg_decision("valid",true,0)!=="honeypot") { exit(5); }
+              echo "LIVE_REGISTRATION_GUARD_VERIFIED_NO_USERS_CREATED" . PHP_EOL;
+            ' --path="$root" --allow-root
+          }
+          if [ -f "$dest" ]; then
+            cmp -s "$dest" "$source" || { echo 'Existing plugin differs; refusing overwrite'; exit 1; }
+            verify
+            exit 0
+          fi
+          install -m 0644 "$source" "$dest"
+          if ! cmp -s "$dest" "$source" || ! verify; then
+            rm -f -- "$dest"
+            echo 'Failed verification; rolled back new plugin' >&2
+            exit 1
+          fi
+          echo 'PRODUCTION_INSTALL_VERIFIED'
+          REMOTE
+      - name: Confirm public account page without submitting a registration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          curl -fLsS --connect-timeout 10 --max-time 40 -H 'Cache-Control: no-cache' "https://www.elmercadodeorigen.com/mi-cuenta/?emdo_reg_check=${GITHUB_RUN_ID}" > /tmp/emdo-account.html
+          grep -q 'emdo_rg_token' /tmp/emdo-account.html
+          grep -q 'emdo_rg_reference' /tmp/emdo-account.html
+          echo 'PUBLIC_REGISTRATION_FIELDS_VERIFIED'
