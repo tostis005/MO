@@ -17,27 +17,6 @@ jobs:
       SSHPASS: ${{ secrets.STAGING_PASSWORD }}
       KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
     steps:
-      - name: Public storefront and Store API probes
-        shell: bash
-        run: |
-          set -eu
-          base=https://www.elmercadodeorigen.com
-          for p in '/tienda/' '/tienda/?orderby=date' '/tienda/?emdo_catalog_probe=20261212' '/wp-json/wc/store/v1/products?per_page=1' '/'; do
-            echo "PATH=$p"
-            curl -LsS --max-time 25 -A 'Mozilla/5.0' -D /tmp/emdo-h -o /tmp/emdo-b -w 'HTTP=%{http_code} BYTES=%{size_download}\n' "$base$p" || continue
-            grep -Ei '^(age|x-cache|x-litespeed-cache|cache-control|cf-cache-status):' /tmp/emdo-h || true
-            python3 - <<'PY'
-          import re, json
-          s=open('/tmp/emdo-b',errors='replace').read()
-          for k,p in {'product_cards':r'class=["\x27][^"\x27]*\btype-product\b','loop_titles':r'woocommerce-loop-product__title','no_products':r'woocommerce-no-products-found|No se encontraron productos|No se han encontrado productos','fatal':r'critical error|error crítico|Fatal error','result_count':r'\d+\s+resultados'}.items():
-              m=re.findall(p,s,re.I)
-              print(k,len(m),m[:1] if k=='result_count' else '')
-          try:
-              v=json.loads(s)
-              print('JSON product count',len(v) if isinstance(v,list) else 'not an array')
-          except Exception: pass
-          PY
-          done
       - name: Read-only production WordPress catalog counts
         shell: bash
         run: |
@@ -90,6 +69,23 @@ jobs:
             echo "SHOP_PAGE_ID=".$id." STATUS=".get_post_status($id).PHP_EOL;
             $q=new WP_Query(array("post_type"=>"product","post_status"=>"publish","posts_per_page"=>10,"fields"=>"ids"));
             echo "WP_QUERY_FOUND=".$q->found_posts." RETURNED=".$q->post_count.PHP_EOL;
+            echo "QUERY_SQL=".$q->request.PHP_EOL;
+            $q2=new WP_Query(array("post_type"=>"product","post_status"=>"publish","posts_per_page"=>10,"fields"=>"ids","suppress_filters"=>true));
+            echo "SUPPRESS_FILTERS_FOUND=".$q2->found_posts." RETURNED=".$q2->post_count.PHP_EOL;
+            echo "SUPPRESS_SQL=".$q2->request.PHP_EOL;
+            foreach(array("pre_get_posts","posts_where","posts_clauses","posts_pre_query","woocommerce_product_query","woocommerce_product_data_store_cpt_get_products_query") as $hook) {
+              foreach(($GLOBALS["wp_filter"][$hook]->callbacks??array()) as $priority=>$callbacks) foreach($callbacks as $cb) {
+                $fn=$cb["function"]; $name=is_string($fn)?$fn:(is_array($fn)?(is_object($fn[0])?get_class($fn[0]):$fn[0])."::".$fn[1]:"closure");
+                if ($name==="closure") { $rf=new ReflectionFunction($fn); $name=basename($rf->getFileName()).":".$rf->getStartLine(); }
+                echo "HOOK ".$hook." ".$priority." ".$name.PHP_EOL;
+              }
+            }
+            $counts=$wpdb->get_results("SELECT DATE(post_modified) AS day,post_status,COUNT(*) AS n FROM {$wpdb->posts} WHERE post_type=\"product\" AND post_modified >= \"2026-12-09\" GROUP BY day,post_status ORDER BY day",ARRAY_A);
+            echo "RECENT_PRODUCT_MODIFICATIONS=".wp_json_encode($counts).PHP_EOL;
+            $counts=$wpdb->get_results("SELECT COALESCE(m.meta_value,\"missing\") AS stock,COUNT(*) AS n FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON p.ID=m.post_id AND m.meta_key=\"_stock_status\" WHERE p.post_type=\"product\" AND p.post_status=\"publish\" GROUP BY stock",ARRAY_A);
+            echo "STOCK_COUNTS=".wp_json_encode($counts).PHP_EOL;
+            $n=$wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} p LEFT JOIN {$wpdb->users} u ON p.post_author=u.ID WHERE p.post_type=\"product\" AND p.post_status=\"publish\" AND u.ID IS NULL");
+            echo "PUBLISHED_WITH_MISSING_AUTHOR=".$n.PHP_EOL;
             $r=wc_get_products(array("status"=>"publish","limit"=>10,"paginate"=>true,"return"=>"ids","visibility"=>"catalog"));
             echo "WC_CATALOG_FOUND=".$r->total." RETURNED=".count($r->products).PHP_EOL;
             echo "HIDE_OUT_OF_STOCK=".get_option("woocommerce_hide_out_of_stock_items").PHP_EOL;
