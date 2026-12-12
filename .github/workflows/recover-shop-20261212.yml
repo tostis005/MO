@@ -1,0 +1,140 @@
+name: Restore exact accidental catalog archive cohort
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recover-shop-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Backup and restore exact product states, verify public catalog
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before connecting.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          w(){ "$php" -d memory_limit=768M "$wp" "$@" --path="$root" --allow-root; }
+          url=$(w option get siteurl --skip-plugins --skip-themes)
+          case "$url" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 5;; esac
+          umask 077
+          backup=$(mktemp -d "$HOME/.emdo-catalog-recovery-20261212.XXXXXXXX")
+          chmod 700 "$backup"
+          case "$(realpath "$backup")" in "$root"|"$root"/*) exit 7;; esac
+          export EMDO_CATALOG_BACKUP="$backup"
+          w eval '
+            global $wpdb;
+            if (!class_exists("WooCommerce") || !function_exists("elmercado_wcfm_hidden_vendor_ids_010210")) { exit(4); }
+            $start="2026-12-12 11:49:32"; $end="2026-12-12 11:50:30";
+            $where=$wpdb->prepare("post_type=%s AND post_status=%s AND post_modified BETWEEN %s AND %s","product","archived",$start,$end);
+            $rows=$wpdb->get_results("SELECT ID,post_author,post_status,post_modified,post_modified_gmt FROM {$wpdb->posts} WHERE $where ORDER BY ID",ARRAY_A);
+            $expected=array(1=>2,3=>6,6=>20,93=>1,4507=>42,4514=>36,4723=>14,4917=>116,4949=>131,4964=>93,4970=>9,4971=>114,4974=>32);
+            $observed=array(); $ids=array();
+            $hidden=elmercado_wcfm_hidden_vendor_ids_010210();
+            foreach($rows as $r) {
+              $id=(int)$r["ID"]; $owner=(int)$r["post_author"]; $u=get_userdata($owner);
+              if (!$u || in_array($owner,$hidden,true) || !array_intersect($u->roles,array("administrator","wcfm_vendor")) || get_user_meta($owner,"_disable_vendor",true) || get_user_meta($owner,"_wcfm_store_offline",true)) { echo "ABORT_DISABLED_OR_UNEXPECTED_OWNER=".$owner.PHP_EOL; exit(5); }
+              $observed[$owner]=($observed[$owner]??0)+1; $ids[]=$id;
+            }
+            ksort($observed); ksort($expected);
+            if ($wpdb->last_error || count($ids)!==616 || $observed!==$expected) { echo "ABORT_COHORT_MISMATCH=".wp_json_encode($observed).PHP_EOL; exit(6); }
+            echo "EXACT_ARCHIVE_COHORT_VERIFIED=616".PHP_EOL;
+            $dir=getenv("EMDO_CATALOG_BACKUP");
+            $raw=wp_json_encode(array("rows"=>$rows,"owner_counts"=>$observed,"hidden_vendors"=>$hidden));
+            $file=$dir."/product-status-before.json";
+            if (!is_dir($dir) || file_put_contents($file,$raw,LOCK_EX)!==strlen($raw) || !chmod($file,0600) || hash_file("sha256",$file)!==hash("sha256",$raw)) { echo "ABORT_BACKUP".PHP_EOL; exit(7); }
+            $old=$wpdb->get_results("SELECT post_status,COUNT(*) n FROM {$wpdb->posts} WHERE post_type=\"product\" GROUP BY post_status",ARRAY_A);
+            echo "BEFORE=".wp_json_encode($old).PHP_EOL;
+            $ph=implode(",",array_fill(0,count($ids),"%d"));
+            $wpdb->query("START TRANSACTION");
+            $n=$wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status=%s WHERE $where AND ID IN ($ph)",array_merge(array("publish"),$ids)));
+            if ($n!==616 || $wpdb->last_error) { $wpdb->query("ROLLBACK"); echo "ABORT_UPDATE".PHP_EOL; exit(8); }
+            $check=(int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type=%s AND post_status=%s AND ID IN ($ph)",array_merge(array("product","publish"),$ids)));
+            if ($check!==616 || $wpdb->last_error) { $wpdb->query("ROLLBACK"); echo "ABORT_VERIFY".PHP_EOL; exit(9); }
+            $wpdb->query("COMMIT");
+            echo "RESTORED_EXACT_COHORT=".$check.PHP_EOL;
+            // Do not call save_post or external integrations; only the accidental status changed.
+            foreach($ids as $id) { clean_post_cache($id); wc_delete_product_transients($id); }
+            $tt=$wpdb->get_col($wpdb->prepare("SELECT DISTINCT term_taxonomy_id FROM {$wpdb->term_relationships} WHERE object_id IN ($ph)",$ids));
+            foreach(get_object_taxonomies("product") as $tax) {
+              $terms=$wpdb->get_col($wpdb->prepare("SELECT term_taxonomy_id FROM {$wpdb->term_taxonomy} WHERE taxonomy=%s AND term_taxonomy_id IN (".implode(",",array_map("intval",$tt?:array(0))).")",$tax));
+              if($terms) wp_update_term_count_now(array_map("intval",$terms),$tax);
+            }
+            if (class_exists("WC_Cache_Helper")) WC_Cache_Helper::get_transient_version("product",true);
+            wp_cache_flush();
+            echo "CACHE_AND_TERM_COUNTS_REFRESHED".PHP_EOL;
+            echo "AFTER=".wp_json_encode($wpdb->get_results("SELECT post_status,COUNT(*) n FROM {$wpdb->posts} WHERE post_type=\"product\" GROUP BY post_status",ARRAY_A)).PHP_EOL;
+            echo "HIDDEN_VENDORS_UNCHANGED=".(elmercado_wcfm_hidden_vendor_ids_010210()===$hidden?"yes":"no").PHP_EOL;
+          '
+          w eval '
+            global $wpdb;
+            $q=new WP_Query(array("post_type"=>"product","post_status"=>"publish","posts_per_page"=>10,"fields"=>"ids"));
+            echo "PUBLIC_QUERY_FOUND=".$q->found_posts." RETURNED=".$q->post_count.PHP_EOL;
+            $r=wc_get_products(array("status"=>"publish","limit"=>10,"paginate"=>true,"return"=>"ids","visibility"=>"catalog"));
+            echo "WC_CATALOG_FOUND=".$r->total." RETURNED=".count($r->products).PHP_EOL;
+            echo "REGISTRATION_GUARD=".(defined("EMDO_REG_GUARD_VERSION")?EMDO_REG_GUARD_VERSION:"absent").PHP_EOL;
+            echo "SEASONAL_ENABLED=".get_option("emdo_2026_seasonal_campaign_enabled","no").PHP_EOL;
+            echo "HIDDEN_VENDORS=".wp_json_encode(elmercado_wcfm_hidden_vendor_ids_010210()).PHP_EOL;
+            if ($q->post_count===0 || count($r->products)===0) exit(10);
+          '
+          REMOTE
+      - name: Verify public store HTML
+        shell: bash
+        run: |
+          set -eu
+          base=https://www.elmercadodeorigen.com
+          for p in '/tienda/' '/tienda/?emdo_catalog_recovery=20261212'; do
+            echo "PATH=$p"
+            curl -LsS --max-time 25 -A 'Mozilla/5.0' -D /tmp/emdo-h -o /tmp/emdo-b -w 'HTTP=%{http_code} BYTES=%{size_download}\n' "$base$p" || continue
+            python3 - <<'PY'
+          import re
+          s=open('/tmp/emdo-b',errors='replace').read()
+          print('PRODUCT_TITLES',len(re.findall(r'woocommerce-loop-product__title',s,re.I)))
+          print('ZERO_RESULT_TEXT',len(re.findall(r'\b0\s+resultados\b',s,re.I)))
+          print('PRODUCT_LINKS',len(set(re.findall(r'href=["\x27]([^"\x27]+/producto/[^"\x27]+)',s,re.I))))
+          PY
+          done
