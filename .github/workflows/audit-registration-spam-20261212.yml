@@ -1,0 +1,59 @@
+name: Read-only registration spam audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-registration-spam-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Audit registration settings and coarse patterns without personal data
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -n "$KNOWN_HOSTS" || { echo "Verified SSH host key unavailable"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sshpass -e ssh -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -p "$port" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          test -f "$root/wp-config.php"
+          /opt/plesk/php/8.2/bin/php -d memory_limit=512M /usr/local/bin/wp eval '
+            global $wpdb;
+            foreach (array("users_can_register","woocommerce_enable_myaccount_registration","woocommerce_enable_signup_and_login_from_checkout","woocommerce_enable_guest_checkout","wcfm_membership_registration") as $key) {
+              $v = get_option($key, "unset");
+              echo $key . "=" . (in_array($v, array("yes","no","unset",0,1,"0","1"), true) ? $v : "other") . PHP_EOL;
+            }
+            $plugins = (array) get_option("active_plugins", array());
+            echo "ANTISPAM_PLUGIN_PRESENT=" . (preg_grep("/turnstile|captcha|antispam|anti-spam|cleantalk|wordfence|wp-cerber|hcaptcha/i", $plugins) ? "yes" : "no") . PHP_EOL;
+            $recent = $wpdb->get_results("SELECT ID, user_registered FROM {$wpdb->users} WHERE user_registered >= UTC_TIMESTAMP() - INTERVAL 7 DAY ORDER BY user_registered DESC LIMIT 1000");
+            $n = count($recent);
+            $last = 0;
+            $roles = array();
+            foreach ($recent as $u) {
+              if (strtotime($u->user_registered . " UTC") >= time()-86400) { $last++; }
+              $user = get_userdata((int)$u->ID);
+              foreach ((array) $user->roles as $role) { $roles[$role] = ($roles[$role] ?? 0) + 1; }
+            }
+            $band = static function($v) { return $v === 0 ? "0" : ($v < 10 ? "1-9" : ($v < 50 ? "10-49" : ($v < 100 ? "50-99" : "100+"))); };
+            echo "REGISTRATION_VOLUME_24H_BAND=" . $band($last) . PHP_EOL;
+            echo "REGISTRATION_VOLUME_7D_BAND=" . $band($n) . PHP_EOL;
+            foreach (array("customer","subscriber","wcfm_vendor","administrator","shop_manager") as $role) { echo "ROLE_" . $role . "_7D_BAND=" . $band($roles[$role] ?? 0) . PHP_EOL; }
+            echo "AUDIT_COMPLETE_NO_IDENTIFIERS" . PHP_EOL;
+          ' --path="$root" --allow-root
+          REMOTE
