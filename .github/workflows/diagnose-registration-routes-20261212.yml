@@ -1,0 +1,134 @@
+name: Diagnose ongoing registration abuse routes
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-registration-routes-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Correlate new account times and registration endpoints locally, no personal data in logs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'python3 -' <<'PYREMOTE'
+          import datetime as dt, json, os, re, subprocess, collections, urllib.parse
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          base=['/opt/plesk/php/8.2/bin/php','-d','display_errors=0','-d','memory_limit=512M','/usr/local/bin/wp','--path='+root,'--allow-root']
+          url=subprocess.check_output(base+['option','get','siteurl'],text=True).strip()
+          assert url in ('https://www.elmercadodeorigen.com','https://elmercadodeorigen.com')
+          php=r'''
+          global $wpdb;
+          $rows=$wpdb->get_results("SELECT ID,user_registered,user_email FROM {$wpdb->users} WHERE user_registered >= UTC_TIMESTAMP() - INTERVAL 3 HOUR ORDER BY user_registered DESC LIMIT 1000");
+          if (!is_array($rows) || $wpdb->last_error) { exit(4); }
+          $out=array();
+          foreach ($rows as $u) {
+            $domain=substr(strrchr($u->user_email,"@") ?: "",1);
+            $out[]=array("t"=>strtotime($u->user_registered." UTC"),"mentta"=>!!preg_match("/(?:^|\\.)mentta\\.es$/i",$domain));
+          }
+          $opts=array();
+          foreach (array("users_can_register","woocommerce_enable_myaccount_registration","woocommerce_enable_signup_and_login_from_checkout","woocommerce_enable_guest_checkout") as $k) { $opts[$k]=get_option($k); }
+          echo "JSON_RESULT=".wp_json_encode(array("rows"=>$out,"opts"=>$opts,"guard"=>get_option("emdo_rg_daily_v1",array()),"version"=>defined("EMDO_REG_GUARD_VERSION")?EMDO_REG_GUARD_VERSION:"missing")).PHP_EOL;
+          '''
+          result=subprocess.check_output(base+['eval',php],text=True)
+          data=json.loads(next(l.split('=',1)[1] for l in result.splitlines() if l.startswith('JSON_RESULT=')))
+          now=dt.datetime.now(dt.timezone.utc).timestamp()
+          cutoff=dt.datetime(2026,12,12,10,52,22,tzinfo=dt.timezone.utc).timestamp()
+          recent=[u for u in data['rows'] if u['t']>=cutoff and not u['mentta']]
+          def band(n):
+              return '0' if n==0 else '1-4' if n<5 else '5-9' if n<10 else '10-19' if n<20 else '20-49' if n<50 else '50-99' if n<100 else '100+'
+          print('NON_MENTTA_NEW_AFTER_CLEANUP='+band(len(recent)))
+          print('GUARD_VERSION='+data['version'])
+          print('REGISTRATION_SETTINGS='+json.dumps(data['opts']))
+          allowed={'woo_attempt','woo_created','woo_fast','woo_missing_or_invalid','woo_blocked_honeypot','woo_blocked_rate','native_attempt','native_created','native_fast','native_missing_or_invalid','native_blocked_honeypot','native_blocked_rate','other_created'}
+          print('GUARD_COUNTS_TODAY='+json.dumps({k:band(int(v)) for k,v in data['guard'].get(dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d'),{}).items() if k in allowed}))
+          rootlog='/var/www/vhosts/system/elmercadodeorigen.com/logs'
+          regex=re.compile(r'\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+[^"]+"\s+(\d{3})')
+          def route(target):
+              u=urllib.parse.urlsplit(target)
+              p=u.path.lower().rstrip('/')
+              q=urllib.parse.parse_qs(u.query)
+              rest=q.get('rest_route',[''])[0].lower()
+              p=rest or p
+              ajax=q.get('wc-ajax',[''])[0].lower()
+              if ajax=='checkout': return 'wc_ajax_checkout'
+              if ajax: return 'wc_ajax_other'
+              if '/wc/store/' in p and '/checkout' in p: return 'store_api_checkout'
+              if '/wc/' in p and '/customers' in p: return 'woocommerce_customer_api'
+              if '/wp/v2/users' in p: return 'wordpress_user_api'
+              if 'wp-login.php' in p: return 'native_register' if q.get('action')==['register'] else 'wp_login_other'
+              if 'admin-ajax.php' in p: return 'admin_ajax'
+              if 'xmlrpc.php' in p: return 'xmlrpc'
+              if 'mi-cuenta' in p or 'my-account' in p: return 'my_account'
+              if 'checkout' in p or 'finalizar-compra' in p: return 'checkout_page'
+              if any(x in p for x in ('vendor-register','vendor-registration','registro','membership','wcfm','store-manager')): return 'vendor_or_register'
+              if '/wp-json/' in p or rest: return 'other_rest'
+              return 'other_post'
+          for fn in ('access_ssl_log','proxy_access_ssl_log','access_log','proxy_access_log'):
+              path=os.path.join(rootlog,fn)
+              if not os.path.isfile(path): continue
+              events=[]
+              with open(path,'rb') as f:
+                  f.seek(0,2); size=f.tell(); f.seek(max(0,size-32*1024*1024))
+                  if size>32*1024*1024: f.readline()
+                  for line in f:
+                      m=regex.search(line.decode('utf-8','replace'))
+                      if not m or m[2] not in ('POST','PUT','PATCH'): continue
+                      try: t=dt.datetime.strptime(m[1],'%d/%b/%Y:%H:%M:%S %z').timestamp()
+                      except ValueError: continue
+                      if t<cutoff-15: continue
+                      try: kind=route(m[3])
+                      except ValueError: continue
+                      events.append((t,kind,int(m[4])))
+              total=collections.Counter(kind for _,kind,_ in events)
+              near=collections.Counter()
+              unique=collections.Counter()
+              for u in recent:
+                  hits={kind for t,kind,status in events if abs(t-u['t'])<=3 and 200<=status<400}
+                  near.update(hits)
+                  if len(hits)==1: unique.update(hits)
+              print('LOG_AGGREGATE='+json.dumps({'log':fn,'post_routes':{k:band(v) for k,v in total.items()},'near_registration':{k:band(v) for k,v in near.items()},'unique_near_registration':{k:band(v) for k,v in unique.items()}}))
+          print('AUDIT_COMPLETE')
+          PYREMOTE
