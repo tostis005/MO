@@ -1,0 +1,176 @@
+name: Remove specifically authorized audited non-order accounts
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup-audited-accounts-20261212.yml']
+permissions:
+  contents: read
+concurrency:
+  group: emdo-audited-account-cleanup-20261212
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Verify the exact audit cohort, back it up privately and remove only authorized accounts with no orders
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          umask 077
+          status=0
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' >/tmp/emdo-cleanup-result.txt 2>&1 <<'REMOTE' || status=$?
+          set -eu
+          umask 077
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          url=$("$php" -d display_errors=0 -d memory_limit=512M "$wp" option get siteurl --path="$root" --skip-plugins --skip-themes --allow-root)
+          case "$url" in
+            https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
+            *) echo 'CLEANUP_ABORT=unknown_site'; exit 5 ;;
+          esac
+          backup=$(mktemp -d "$HOME/.emdo-account-cleanup-20261212.XXXXXXXX")
+          chmod 700 "$backup"
+          case "$(realpath "$backup")" in "$root"|"$root"/*) echo 'CLEANUP_ABORT=backup_inside_webroot'; exit 5;; esac
+          export EMDO_CLEANUP_BACKUP="$backup"
+          "$php" -d display_errors=0 -d memory_limit=768M "$wp" eval '
+            global $wpdb;
+            require_once ABSPATH."wp-admin/includes/user.php";
+            if (!class_exists("WooCommerce") || is_multisite()) { echo "CLEANUP_ABORT=unsupported_environment".PHP_EOL; exit(4); }
+            $rows=$wpdb->get_results($wpdb->prepare("SELECT ID,user_email,user_registered FROM {$wpdb->users} WHERE user_registered BETWEEN %s AND %s ORDER BY ID","2026-12-05 13:13:34","2026-12-12 10:29:56"));
+            $hash=static function($list) {
+              usort($list,static fn($a,$b)=>(int)$a->ID<=>(int)$b->ID);
+              return hash("sha256",implode("\n",array_map(static fn($u)=>(int)$u->ID."|".$u->user_registered,$list)));
+            };
+            if (!is_array($rows) || $wpdb->last_error || count($rows)!==388 || $hash($rows)!=="5da03937a6d43defaca035ab71e1d2ec9aec03664a117f9fa85dc93cd30002c3") {
+              echo "CLEANUP_ABORT=cohort_changed".PHP_EOL; exit(5);
+            }
+            echo "VERIFIED_AUDIT_ACCOUNTS=388".PHP_EOL;
+            $hpos=class_exists("Automattic\\WooCommerce\\Utilities\\OrderUtil") && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+            $has_order=static function($u) use($wpdb,$hpos) {
+              if ($hpos) {
+                $sql=$wpdb->prepare("SELECT 1 FROM {$wpdb->prefix}wc_orders WHERE type=%s AND (customer_id=%d OR billing_email=%s) LIMIT 1","shop_order",(int)$u->ID,$u->user_email);
+              } else {
+                $sql=$wpdb->prepare("SELECT 1 FROM {$wpdb->postmeta} m JOIN {$wpdb->posts} p ON p.ID=m.post_id WHERE p.post_type=%s AND ((m.meta_key=%s AND m.meta_value=%s) OR (m.meta_key=%s AND m.meta_value=%s)) LIMIT 1","shop_order","_customer_user",(string)$u->ID,"_billing_email",$u->user_email);
+              }
+              $found=$wpdb->get_var($sql);
+              if ($wpdb->last_error) { throw new RuntimeException("order_lookup_failed"); }
+              return $found!==null;
+            };
+            $protected=array(); $candidates=array();
+            foreach ($rows as $u) {
+              if ($has_order($u)) { $protected[]=$u; } else { $candidates[]=$u; }
+            }
+            if (count($protected)!==19 || $hash($protected)!=="563e65965f9ee656ec9d38862048bca039bd4ca781ec9ca67d86e849503c0f52" || count($candidates)!==369 || $hash($candidates)!=="d1c0e47afe4eb3156d8a3fa3f4428de8d6744c9858bb41843eb10d764b24c6e4") {
+              echo "CLEANUP_ABORT=order_status_or_candidate_set_changed".PHP_EOL; exit(6);
+            }
+            echo "ORIGINAL_ORDER_ACCOUNTS_PROTECTED=19".PHP_EOL;
+            echo "VERIFIED_CANDIDATES=369".PHP_EOL;
+            $safe=static function($u) use($wpdb,$has_order) {
+              $id=(int)$u->ID; $user=get_userdata($id);
+              if (!$user || !$user->roles || array_diff($user->roles,array("customer","subscriber"))) { return "role"; }
+              if (preg_match("/(?:^|\\.)mentta\\.es$/i",substr(strrchr($user->user_email,"@") ?: "",1))) { return "mentta"; }
+              if ($user->user_email!==$u->user_email || $user->user_registered!==$u->user_registered) { return "changed"; }
+              if ($has_order($user)) { return "order"; }
+              $owned=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->posts} WHERE post_author=%d LIMIT 1",$id));
+              if ($wpdb->last_error) { throw new RuntimeException("post_lookup_failed"); }
+              if ($owned!==null) { return "content"; }
+              $links=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->links} WHERE link_owner=%d LIMIT 1",$id));
+              if ($wpdb->last_error) { throw new RuntimeException("link_lookup_failed"); }
+              if ($links!==null) { return "content"; }
+              return "";
+            };
+            $approved=array(); $skips=array("role"=>0,"mentta"=>0,"changed"=>0,"order"=>0,"content"=>0);
+            foreach ($candidates as $u) {
+              $reason=$safe($u);
+              if ($reason!=="") { $skips[$reason]++; continue; }
+              $approved[]=$u;
+            }
+            $dir=getenv("EMDO_CLEANUP_BACKUP");
+            if (!$dir || !is_dir($dir) || (fileperms($dir)&077)!==0) { echo "CLEANUP_ABORT=backup_permissions".PHP_EOL; exit(7); }
+            $ids=array_map(static fn($u)=>(int)$u->ID,$approved);
+            if ($ids) {
+              $ph=implode(",",array_fill(0,count($ids),"%d"));
+              $user_rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->users} WHERE ID IN ($ph)",$ids),ARRAY_A);
+              if (!is_array($user_rows) || $wpdb->last_error || count($user_rows)!==count($ids)) { echo "CLEANUP_ABORT=backup_users".PHP_EOL; exit(8); }
+              $meta_rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->usermeta} WHERE user_id IN ($ph)",$ids),ARRAY_A);
+              if (!is_array($meta_rows) || $wpdb->last_error) { echo "CLEANUP_ABORT=backup_meta".PHP_EOL; exit(8); }
+              $raw=serialize(array("users"=>$user_rows,"usermeta"=>$meta_rows));
+              $backup=$dir."/users-and-usermeta.serialized";
+              if (file_put_contents($backup,$raw,LOCK_EX)!==strlen($raw) || !chmod($backup,0600) || hash_file("sha256",$backup)!==hash("sha256",$raw)) {
+                echo "CLEANUP_ABORT=backup_verification".PHP_EOL; exit(8);
+              }
+              echo "PRIVATE_BACKUP_VERIFIED=".count($ids).PHP_EOL;
+            }
+            $deleted=0; $failed=0;
+            foreach ($approved as $u) {
+              $reason=$safe($u);
+              if ($reason!=="") { $skips[$reason]++; continue; }
+              $id=(int)$u->ID;
+              try {
+                $ok=wp_delete_user($id);
+                $remaining=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->users} WHERE ID=%d",$id));
+                if (!$wpdb->last_error && $ok && $remaining===null) { $deleted++; } else { $failed++; }
+              } catch (Throwable $e) { $failed++; }
+            }
+            $intact=0;
+            foreach ($protected as $u) {
+              $exists=$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->users} WHERE ID=%d",(int)$u->ID));
+              if ($exists!==null && $has_order($u)) { $intact++; }
+            }
+            $remaining=0;
+            foreach ($candidates as $u) {
+              if ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->users} WHERE ID=%d",(int)$u->ID))!==null) { $remaining++; }
+            }
+            echo "DELETED_ACCOUNTS=".$deleted.PHP_EOL;
+            echo "FAILED_DELETIONS=".$failed.PHP_EOL;
+            echo "PROTECTED_ORDER_ACCOUNTS_INTACT=".$intact.PHP_EOL;
+            echo "REMAINING_CANDIDATES=".$remaining.PHP_EOL;
+            foreach ($skips as $reason=>$n) { echo "SKIPPED_".strtoupper($reason)."=".$n.PHP_EOL; }
+            echo "CLEANUP_VERIFICATION_COMPLETE".PHP_EOL;
+            if ($failed || $intact!==19 || $remaining!==369-$deleted) { exit(9); }
+          ' --path="$root" --allow-root
+          REMOTE
+          grep -E '^(VERIFIED_AUDIT_ACCOUNTS|ORIGINAL_ORDER_ACCOUNTS_PROTECTED|VERIFIED_CANDIDATES|PRIVATE_BACKUP_VERIFIED|DELETED_ACCOUNTS|FAILED_DELETIONS|PROTECTED_ORDER_ACCOUNTS_INTACT|REMAINING_CANDIDATES|SKIPPED_[A-Z]+|CLEANUP_ABORT)=[a-z0-9_]+$|^CLEANUP_VERIFICATION_COMPLETE$' /tmp/emdo-cleanup-result.txt || true
+          rm -f /tmp/emdo-cleanup-result.txt
+          exit "$status"
