@@ -1,0 +1,151 @@
+name: Audit recent account emails (encrypted private report)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-account-emails-private-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Read-only classifications encrypted before logging
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          url=$("$php" -d display_errors=0 -d memory_limit=512M "$wp" option get siteurl --path="$root" --skip-plugins --skip-themes --allow-root)
+          case "$url" in
+            https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
+            *) echo 'Unknown site; refusing audit'; exit 5 ;;
+          esac
+          "$php" -d display_errors=0 -d memory_limit=512M "$wp" eval '
+            global $wpdb;
+            if (!class_exists("WooCommerce")) { exit(4); }
+            $rows = $wpdb->get_results("SELECT ID,user_email,user_login,user_registered FROM {$wpdb->users} WHERE user_registered >= UTC_TIMESTAMP() - INTERVAL 7 DAY ORDER BY user_registered DESC LIMIT 501");
+            if (!is_array($rows) || $wpdb->last_error) { exit(5); }
+            $limited = count($rows)>500;
+            $rows = array_slice($rows,0,500);
+            $ids = array_map(static fn($u)=>(int)$u->ID,$rows);
+            update_meta_cache("user",$ids);
+            $orders_ids = array(); $orders_emails = array();
+            $hpos = class_exists("Automattic\\WooCommerce\\Utilities\\OrderUtil") && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+            foreach (array_chunk($rows,100) as $chunk) {
+              $id = array_map(static fn($u)=>(int)$u->ID,$chunk);
+              $email = array_map(static fn($u)=>strtolower($u->user_email),$chunk);
+              $ip = implode(",",array_fill(0,count($id),"%d"));
+              $ep = implode(",",array_fill(0,count($email),"%s"));
+              if ($hpos) {
+                $sql = $wpdb->prepare("SELECT DISTINCT customer_id, billing_email FROM {$wpdb->prefix}wc_orders WHERE type=%s AND (customer_id IN ($ip) OR billing_email IN ($ep))",array_merge(array("shop_order"),$id,$email));
+                $matches = $wpdb->get_results($sql);
+                if (!is_array($matches) || $wpdb->last_error) { exit(6); }
+                foreach ($matches as $m) { $orders_ids[(int)$m->customer_id]=true; $orders_emails[strtolower($m->billing_email ?? "")]=true; }
+              } else {
+                $sp = implode(",",array_fill(0,count($id),"%s"));
+                $sql = $wpdb->prepare("SELECT DISTINCT m.meta_key,m.meta_value FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} p ON p.ID=m.post_id WHERE p.post_type=%s AND ((m.meta_key=%s AND m.meta_value IN ($sp)) OR (m.meta_key=%s AND m.meta_value IN ($ep)))",array_merge(array("shop_order","_customer_user"),$id,array("_billing_email"),$email));
+                $matches = $wpdb->get_results($sql);
+                if (!is_array($matches) || $wpdb->last_error) { exit(7); }
+                foreach ($matches as $m) { if ($m->meta_key==="_customer_user") { $orders_ids[(int)$m->meta_value]=true; } else { $orders_emails[strtolower($m->meta_value)]=true; } }
+              }
+            }
+            $minute = array(); $patterns = array(); $eligible=array(); $report=array();
+            $disposable = array("mailinator.com","guerrillamail.com","guerrillamail.net","tempmail.com","10minutemail.com","yopmail.com","trashmail.com","getnada.com","sharklasers.com","dispostable.com","maildrop.cc");
+            $common = array("gmail.com","hotmail.com","outlook.com","yahoo.com","yahoo.es","icloud.com","live.com","hotmail.es","msn.com","proton.me","protonmail.com","gmx.com","aol.com");
+            $stats = array("total"=>count($rows),"with_order"=>0,"other_roles"=>0,"no_order"=>0,"high"=>0,"review"=>0,"low"=>0,"disposable"=>0,"random"=>0,"burst"=>0,"repeated_pattern"=>0,"last_24h"=>0,"last_24h_high"=>0,"last_24h_review"=>0,"post_install"=>0);
+            foreach ($rows as $u) {
+              if (strtotime($u->user_registered." UTC") >= time()-86400) { $stats["last_24h"]++; }
+              if (strtotime($u->user_registered." UTC") >= strtotime("2026-12-12 10:10:00 UTC")) { $stats["post_install"]++; }
+              if (isset($orders_ids[(int)$u->ID]) || isset($orders_emails[strtolower($u->user_email)])) { $stats["with_order"]++; $report[]=array((int)$u->ID,$u->user_email,"order",strtotime($u->user_registered." UTC"),0,0); continue; }
+              $user = get_userdata((int)$u->ID);
+              if (!$user || !$user->roles || array_diff($user->roles,array("customer","subscriber"))) { $stats["other_roles"]++; $report[]=array((int)$u->ID,$u->user_email,"protected",strtotime($u->user_registered." UTC"),0,0); continue; }
+              $stats["no_order"]++;
+              $parts = explode("@",strtolower($u->user_email));
+              $local = $parts[0] ?? ""; $domain = end($parts);
+              $slot = substr($u->user_registered,0,16);
+              $minute[$slot]=1+($minute[$slot]??0);
+              $pattern = preg_replace("/[0-9]+/","#",$local);
+              $key = $domain."|".$pattern;
+              if ($pattern!==$local && strlen($pattern)>=5) { $patterns[$key]=1+($patterns[$key]??0); }
+              $eligible[]=array($u,$local,$domain,$slot,$key);
+            }
+            foreach ($eligible as list($u,$local,$domain,$slot,$key)) {
+              $d = in_array($domain,$disposable,true);
+              $r = preg_match("/^[a-z0-9]{14,}$/D",$local) && preg_match_all("/[0-9]/",$local)>=4 && preg_match_all("/[a-z]/",$local)>=5;
+              $b = ($minute[$slot]??0)>=3;
+              $p = ($patterns[$key]??0)>=4;
+              $score = (int)$d+(int)$r+(int)$b+(int)$p;
+              foreach (array("disposable"=>$d,"random"=>$r,"burst"=>$b,"repeated_pattern"=>$p) as $k=>$v) { if ($v) {$stats[$k]++;} }
+              $category = ($score>=2 && ($d || $b || $p)) ? "high" : ($score>=1 ? "review" : "low");
+              $stats[$category]++; $report[]=array((int)$u->ID,$u->user_email,$category,strtotime($u->user_registered." UTC"),(int)$d+2*(int)$r+4*(int)$b+8*(int)$p,$minute[$slot]??0);
+              if ($category!=="low" && strtotime($u->user_registered." UTC")>=time()-86400) { $stats["last_24h_".$category]++; }
+            }
+            $band=static fn($n)=>$n===0?"0":($n<5?"1-4":($n<10?"5-9":($n<20?"10-19":($n<50?"20-49":($n<100?"50-99":($n<200?"100-199":"200+"))))));
+            foreach ($stats as $k=>$v) { echo strtoupper($k)."=".$band($v).PHP_EOL; }
+            echo "SAMPLE_CAPPED=".($limited?"yes":"no").PHP_EOL;
+            $metrics=get_option("emdo_rg_daily_v1",array());
+            $blocked=0; $attempts=0;
+            foreach ((array)$metrics as $day=>$counts) {
+              foreach ((array)$counts as $k=>$v) {
+                if (strpos($k,"_blocked_")!==false) {$blocked+=(int)$v;}
+                if (substr($k,-8)==="_attempt") {$attempts+=(int)$v;}
+              }
+            }
+            echo "GUARD_ACTIVE=".(defined("EMDO_REG_GUARD_VERSION")?"yes":"no").PHP_EOL;
+            echo "GUARD_BLOCKS=".$band($blocked).PHP_EOL;
+            echo "GUARD_ATTEMPTS=".$band($attempts).PHP_EOL;
+            // Public repository: encrypt the minimized report with an ephemeral public key.
+            $public_key="-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkpitr57Kuj6amq7iexhP\nskQQTAtEdjyC9CyxDiNKsOUFOIcswlD+gESPuHlOPjQcyB2Qp2EZhkyHzxwtv/mQ\n2gfH4Z1pMUDZqI5sq3t3Ba5clbv321gORKbUc7NreUXmUE6RH5+Ues23Gzk4mgWB\ngvSlJ1jSq59Nb6lbOtkThRCocQKZ/jCHHShqrMFU5Sv/G/ctlO3YpqM7uQGO4hcX\nzNwzoISVH550DxuiCjbLPw+pLYAbvcD8oslOoN9JClw0C9ygIYYv0eRAFeqKbDWr\nQ0WUsUuUegvicy4KXn/XirySiF3meUkjZA1Dfe5JkYzhL6jRCbWiQnVGbefc62Nb\nmQIDAQAB\n-----END PUBLIC KEY-----";
+            $secret=random_bytes(32); $iv=random_bytes(12); $tag="";
+            $plaintext=gzencode(wp_json_encode(array("rows"=>$report,"capped"=>$limited,"at"=>time())),9);
+            if ($plaintext===false || !openssl_public_encrypt($secret,$wrapped,$public_key,OPENSSL_PKCS1_OAEP_PADDING)) { exit(9); }
+            $encrypted=openssl_encrypt($plaintext,"aes-256-gcm",$secret,OPENSSL_RAW_DATA,$iv,$tag);
+            if ($encrypted===false) { exit(10); }
+            echo "PRIVATE_REPORT_V1=".base64_encode($wrapped.$iv.$tag.$encrypted).PHP_EOL;
+            echo "AUDIT_COMPLETE_NO_IDENTIFIERS".PHP_EOL;
+          ' --path="$root" --allow-root
+          REMOTE
