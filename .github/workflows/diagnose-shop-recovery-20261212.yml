@@ -1,0 +1,91 @@
+name: Read-only catalog recovery evidence
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-shop-recovery-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Read-only production WordPress catalog counts
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before connecting.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          w(){ "$php" -d memory_limit=768M "$wp" "$@" --path="$root" --allow-root; }
+          url=$(w option get siteurl --skip-plugins --skip-themes)
+          case "$url" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 5;; esac
+          w eval '
+            global $wpdb;
+            $rows=$wpdb->get_results("SELECT post_author,post_status,COUNT(*) n,MIN(post_modified) first_modified,MAX(post_modified) last_modified FROM {$wpdb->posts} WHERE post_type=\"product\" GROUP BY post_author,post_status ORDER BY post_author,post_status",ARRAY_A);
+            foreach($rows as $r) {
+              $id=(int)$r["post_author"]; $u=get_userdata($id);
+              $r["store"]=function_exists("wcfmmp_get_store")?wcfmmp_get_store($id)->get_shop_name():($u?$u->user_nicename:"missing");
+              $r["roles"]=$u?$u->roles:array();
+              $r["disabled"]=get_user_meta($id,"_disable_vendor",true);
+              $r["offline"]=get_user_meta($id,"_wcfm_store_offline",true);
+              echo "VENDOR_STATE=".wp_json_encode($r).PHP_EOL;
+            }
+            $rows=$wpdb->get_results("SELECT post_modified,post_author,COUNT(*) n FROM {$wpdb->posts} WHERE post_type=\"product\" AND post_status=\"archived\" AND post_modified>=\"2026-12-12 00:00:00\" GROUP BY post_modified,post_author ORDER BY post_modified",ARRAY_A);
+            foreach($rows as $r) echo "ARCHIVE_EVENT=".wp_json_encode($r).PHP_EOL;
+            foreach(array("delete_user","deleted_user","set_user_role","remove_user_role","wcfm_is_allow_offline_vendor_product_status_reset") as $hook) {
+              foreach(($GLOBALS["wp_filter"][$hook]->callbacks??array()) as $priority=>$callbacks) foreach($callbacks as $cb) {
+                $fn=$cb["function"]; $name=is_string($fn)?$fn:(is_array($fn)?(is_object($fn[0])?get_class($fn[0]):$fn[0])."::".$fn[1]:"closure");
+                if ($name==="closure") { $rf=new ReflectionFunction($fn); $name=basename($rf->getFileName()).":".$rf->getStartLine(); }
+                echo "HOOK ".$hook." ".$priority." ".$name.PHP_EOL;
+              }
+            }
+            echo "TERM9=".wp_json_encode($wpdb->get_row("SELECT t.slug,tt.taxonomy FROM {$wpdb->term_taxonomy} tt JOIN {$wpdb->terms} t ON t.term_id=tt.term_id WHERE tt.term_taxonomy_id=9",ARRAY_A)).PHP_EOL;
+            echo "HIDDEN_VENDORS=".wp_json_encode(elmercado_wcfm_hidden_vendor_ids_010210()).PHP_EOL;
+          '
+          echo "PRIVATE_BACKUP_FILE_NAMES"
+          find "$HOME/.elmercado-rollbacks" "$HOME/.emdo-account-cleanup-20261212."* -maxdepth 3 -type f -mtime -4 -printf '%TY-%Tm-%Td %TH:%TM %s %f\n' 2>/dev/null | head -100 || true
+          echo "WCFM_ARCHIVE_CODE_LOCATIONS"
+          grep -RIn --include='*.php' -E "post_status.{0,30}archived|wcfm_is_allow_offline_vendor_product_status_reset" "$root/wp-content/plugins/wc-frontend-manager" "$root/wp-content/plugins/wc-multivendor-marketplace" "$root/wp-content/plugins/wc-frontend-manager-ultimate" 2>/dev/null | cut -c1-350 | head -80 || true
+          REMOTE
