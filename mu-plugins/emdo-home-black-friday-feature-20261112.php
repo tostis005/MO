@@ -6,6 +6,12 @@
  */
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
+// Retired campaign: do not insert the seasonal home feature or its CSS.
+if ( 'yes' !== get_option( 'emdo_2026_seasonal_campaign_enabled', 'no' ) ) {
+	return;
+}
+
+
 /** Mantener el mismo ámbito que los banners actuales de cosecha y Navidad. */
 function emdo_bf26_home_banner_allowed(): bool {
 	if ( is_admin() || is_feed() || wp_doing_ajax() || ! is_front_page() ) {
