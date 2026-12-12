@@ -1,0 +1,99 @@
+name: Read-only production catalog diagnosis
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-shop-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Public storefront and Store API probes
+        shell: bash
+        run: |
+          set -eu
+          base=https://www.elmercadodeorigen.com
+          for p in '/tienda/' '/tienda/?orderby=date' '/tienda/?emdo_catalog_probe=20261212' '/wp-json/wc/store/v1/products?per_page=1' '/'; do
+            echo "PATH=$p"
+            curl -LsS --max-time 25 -A 'Mozilla/5.0' -D /tmp/emdo-h -o /tmp/emdo-b -w 'HTTP=%{http_code} BYTES=%{size_download}\n' "$base$p" || continue
+            grep -Ei '^(age|x-cache|x-litespeed-cache|cache-control|cf-cache-status):' /tmp/emdo-h || true
+            python3 - <<'PY'
+          import re, json
+          s=open('/tmp/emdo-b',errors='replace').read()
+          for k,p in {'product_cards':r'class=["\x27][^"\x27]*\btype-product\b','loop_titles':r'woocommerce-loop-product__title','no_products':r'woocommerce-no-products-found|No se encontraron productos|No se han encontrado productos','fatal':r'critical error|error crítico|Fatal error','result_count':r'\d+\s+resultados'}.items():
+              m=re.findall(p,s,re.I)
+              print(k,len(m),m[:1] if k=='result_count' else '')
+          try:
+              v=json.loads(s)
+              print('JSON product count',len(v) if isinstance(v,list) else 'not an array')
+          except Exception: pass
+          PY
+          done
+      - name: Read-only production WordPress catalog counts
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before connecting.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          w(){ "$php" -d memory_limit=768M "$wp" "$@" --path="$root" --allow-root; }
+          url=$(w option get siteurl --skip-plugins --skip-themes)
+          case "$url" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 5;; esac
+          w eval '
+            global $wpdb;
+            $rows=$wpdb->get_results("SELECT post_status,COUNT(*) AS n FROM {$wpdb->posts} WHERE post_type = \"product\" GROUP BY post_status",ARRAY_A);
+            echo "PRODUCT_DB_COUNTS=".wp_json_encode($rows).PHP_EOL;
+            $id=wc_get_page_id("shop");
+            echo "SHOP_PAGE_ID=".$id." STATUS=".get_post_status($id).PHP_EOL;
+            $q=new WP_Query(array("post_type"=>"product","post_status"=>"publish","posts_per_page"=>10,"fields"=>"ids"));
+            echo "WP_QUERY_FOUND=".$q->found_posts." RETURNED=".$q->post_count.PHP_EOL;
+            $r=wc_get_products(array("status"=>"publish","limit"=>10,"paginate"=>true,"return"=>"ids","visibility"=>"catalog"));
+            echo "WC_CATALOG_FOUND=".$r->total." RETURNED=".count($r->products).PHP_EOL;
+            echo "HIDE_OUT_OF_STOCK=".get_option("woocommerce_hide_out_of_stock_items").PHP_EOL;
+            echo "REGISTRATION_GUARD=".(defined("EMDO_REG_GUARD_VERSION")?EMDO_REG_GUARD_VERSION:"absent").PHP_EOL;
+            echo "SEASONAL_ENABLED=".get_option("emdo_2026_seasonal_campaign_enabled","no").PHP_EOL;
+          '
+          REMOTE
