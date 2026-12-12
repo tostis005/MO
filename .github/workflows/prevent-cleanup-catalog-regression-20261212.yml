@@ -1,0 +1,158 @@
+name: Guard nonvendor deletion and purge recovered storefront cache
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/prevent-cleanup-catalog-regression-20261212.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - name: Install scoped WCFM deletion protection and invalidate stale public pages
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before connecting.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          set -eu
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          w(){ "$php" -d memory_limit=768M "$wp" "$@" --path="$root" --allow-root; }
+          url=$(w option get siteurl --skip-plugins --skip-themes)
+          case "$url" in https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;; *) exit 5;; esac
+          mu="$root/wp-content/mu-plugins"
+          dest="$mu/emdo-nonvendor-delete-catalog-guard-20261212.php"
+          tmp=$(mktemp /tmp/emdo-delete-guard.XXXXXXXX)
+          trap 'rm -f "$tmp"' EXIT
+          cat >"$tmp" <<'PHP'
+          <?php
+          /**
+           * Plugin Name: EMDO - Protect product catalog on customer deletion
+           * Description: Prevent WCFM Membership from resetting vendor products when deleting a customer/subscriber.
+           */
+          if (!defined('ABSPATH')) { exit; }
+          function emdo_ndcg_begin_20261212($id) {
+              $user = get_userdata((int)$id);
+              if (!$user || !$user->roles || array_diff((array)$user->roles, array('customer','subscriber'))) { return; }
+              add_filter('wcfm_is_allow_disable_vendor_product_draft', 'emdo_ndcg_block_20261212', PHP_INT_MAX);
+          }
+          function emdo_ndcg_block_20261212($allow) { return false; }
+          function emdo_ndcg_end_20261212() {
+              remove_filter('wcfm_is_allow_disable_vendor_product_draft', 'emdo_ndcg_block_20261212', PHP_INT_MAX);
+          }
+          add_action('delete_user', 'emdo_ndcg_begin_20261212', 1, 1);
+          add_action('delete_user', 'emdo_ndcg_end_20261212', PHP_INT_MAX, 0);
+          PHP
+          "$php" -l "$tmp"
+          if [ -e "$dest" ]; then
+            cmp -s "$tmp" "$dest" || { echo 'Unexpected existing guard'; exit 5; }
+          else
+            install -m 0644 "$tmp" "$dest.pending"
+            mv -f "$dest.pending" "$dest"
+          fi
+          if ! w eval '
+            if (!function_exists("emdo_ndcg_begin_20261212") || !has_action("delete_user","emdo_ndcg_begin_20261212")) exit(4);
+            $users=get_users(array("role"=>"customer","number"=>1));
+            if (!$users) exit(5);
+            $u=$users[0];
+            $before=apply_filters("wcfm_is_allow_disable_vendor_product_draft",true);
+            emdo_ndcg_begin_20261212($u->ID);
+            if (apply_filters("wcfm_is_allow_disable_vendor_product_draft",true)!==false) exit(6);
+            emdo_ndcg_end_20261212();
+            if (apply_filters("wcfm_is_allow_disable_vendor_product_draft",true)!==$before) exit(7);
+            emdo_ndcg_begin_20261212(6);
+            if (has_filter("wcfm_is_allow_disable_vendor_product_draft","emdo_ndcg_block_20261212")!==false) exit(8);
+            echo "CUSTOMER_GUARD_VERIFIED_WITHOUT_DELETION; VENDOR_BEHAVIOR_UNCHANGED".PHP_EOL;
+          '; then
+            rm -f "$dest"
+            exit 8
+          fi
+          w eval 'if(function_exists("elmercado_flush_home_cache"))elmercado_flush_home_cache(); echo "HOME_CACHE_INVALIDATED".PHP_EOL;'
+          for d in elmercado-home-static elmercado-hot-static-v1 elmercado-product-static-v1 elmercado-category-static-v1; do
+            p="$root/wp-content/uploads/$d"
+            if [ -d "$p" ]; then
+              echo "PURGE_PUBLIC_HTML=$d"
+              find "$p" -maxdepth 1 -type f -name '*.html' -delete
+            fi
+          done
+          python3 - <<'PY'
+          import hashlib, os
+          roots=['/var/cache/nginx/emdo-vendor-v1','/var/cache/nginx/emdo-public-v1']
+          count=0
+          for root in roots:
+              if not os.path.isdir(root): continue
+              for current, dirs, files in os.walk(root):
+                  for name in files:
+                      if len(name)!=32 or any(c not in '0123456789abcdef' for c in name): continue
+                      p=os.path.join(current,name)
+                      try:
+                          with open(p,'rb') as f: data=f.read(4096)
+                          if b'KEY: ' not in data: continue
+                          key=data.split(b'KEY: ',1)[1].split(b'\n',1)[0].strip()
+                          if hashlib.md5(key).hexdigest()!=name: continue
+                          parts=key.decode('utf-8','replace').split('|',2)
+                          if len(parts)!=3 or parts[1] not in ('www.elmercadodeorigen.com','elmercadodeorigen.com'): continue
+                          path=parts[2].split('?',1)[0]
+                          if path in ('/','/en/','/tienda','/en/shop','/en/shop/') or path.startswith(('/tienda/','/en/store/','/producto/','/en/product/','/categoria-producto/','/en/product-category/')):
+                              os.unlink(p); count+=1
+                      except FileNotFoundError: pass
+          print('STOREFRONT_NGINX_CACHE_ENTRIES_INVALIDATED='+str(count))
+          PY
+          REMOTE
+      - name: Verify anonymous canonical store after cache purge
+        shell: bash
+        run: |
+          set -eu
+          for i in 1 2; do
+            curl -LsS --max-time 35 -A 'Mozilla/5.0' -D /tmp/emdo-h -o /tmp/emdo-b -w 'HTTP=%{http_code} BYTES=%{size_download}\n' 'https://www.elmercadodeorigen.com/tienda/'
+            grep -Ei '^(x-emdo[^:]*cache|age|cache-control):' /tmp/emdo-h || true
+            python3 - <<'PY'
+          import re
+          s=open('/tmp/emdo-b',errors='replace').read()
+          n=len(re.findall(r'woocommerce-loop-product__title',s,re.I))
+          links=len(set(re.findall(r'href=["\x27]([^"\x27]+/producto/[^"\x27]+)',s,re.I)))
+          print('PUBLIC_PRODUCT_TITLES='+str(n),'PUBLIC_PRODUCT_LINKS='+str(links))
+          if n<1 or links<1: raise SystemExit('Canonical catalog still missing products')
+          PY
+          done
