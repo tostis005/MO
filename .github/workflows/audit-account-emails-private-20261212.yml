@@ -53,7 +53,7 @@ jobs:
           PY
           chmod 600 ~/.ssh/known_hosts
           ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
-          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' <<'REMOTE'
+          sshpass -e "${ssh[@]}" "$USER@$HOST" 'sh -s' > /tmp/emdo-encrypted-audit-output.txt <<'REMOTE'
           set -eu
           root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
           php='/opt/plesk/php/8.2/bin/php'
@@ -149,3 +149,13 @@ jobs:
             echo "AUDIT_COMPLETE_NO_IDENTIFIERS".PHP_EOL;
           ' --path="$root" --allow-root
           REMOTE
+          sed -n 's/^PRIVATE_REPORT_V1=//p' /tmp/emdo-encrypted-audit-output.txt | base64 -d > /tmp/emdo-encrypted-report.bin
+          test -s /tmp/emdo-encrypted-report.bin
+          grep -E '^(TOTAL|WITH_ORDER|HIGH|REVIEW|LOW|SAMPLE_CAPPED|AUDIT_COMPLETE_NO_IDENTIFIERS)(=|$)' /tmp/emdo-encrypted-audit-output.txt
+          rm -f /tmp/emdo-encrypted-audit-output.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emdo-encrypted-report
+          path: /tmp/emdo-encrypted-report.bin
+          retention-days: 1
+          if-no-files-found: error
