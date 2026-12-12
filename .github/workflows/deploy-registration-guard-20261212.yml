@@ -56,7 +56,7 @@ jobs:
           check(emdo_rg_token_state('woo',$token.'x',$now)==='missing_or_invalid','tampered token');
           check(emdo_rg_decision('valid',false,0)==='allow','ordinary customer');
           check(emdo_rg_decision('fast',false,0)==='allow','fast customer');
-          check(emdo_rg_decision('missing_or_invalid',false,1)==='allow','stale cache');
+          check(emdo_rg_decision('missing_or_invalid',false,1)==='token','invalid token blocked');
           check(emdo_rg_decision('valid',true,0)==='honeypot','filled honeypot');
           check(emdo_rg_decision('missing_or_invalid',false,31)==='rate','repeated invalid submissions');
           check(emdo_rg_bad_token_attempts('127.0.0.1',$now)===0,'proxy exclusion');
@@ -67,13 +67,18 @@ jobs:
           $_POST=['register'=>'1','emdo_rg_token'=>$token,'emdo_rg_reference'=>'filled'];
           $errors=$hooks['woocommerce_process_registration_errors'](new WP_Error());
           check(count($errors->codes)===1,'standalone bot blocked');
-          $_POST['woocommerce-process-checkout-nonce']='synthetic';
+          $_POST=['register'=>'1','woocommerce-process-checkout-nonce'=>'synthetic'];
           $errors=$hooks['woocommerce_process_registration_errors'](new WP_Error());
-          check(!$errors->codes,'checkout unaffected');
+          check(count($errors->codes)===1,'spoofed checkout field cannot bypass standalone guard');
+          check(!isset($hooks['woocommerce_checkout_process']) && !isset($hooks['woocommerce_after_checkout_validation']), 'checkout handlers unchanged');
+          check(isset($hooks['login_form_register']), 'native registration intercept installed');
+          check(!isset($hooks['login_form_login']) && !isset($hooks['login_form_lostpassword']), 'login and password reset untouched');
           $_POST=['register'=>'1','emdo_rg_token'=>$token,'emdo_rg_reference'=>''];
           check(!$hooks['woocommerce_process_registration_errors'](new WP_Error())->codes,'standalone user allowed');
           $_POST=[]; $GLOBALS['pagenow']='wp-admin.php'; $_REQUEST=[];
           check(!$hooks['registration_errors'](new WP_Error())->codes,'admin unaffected');
+          $GLOBALS['pagenow']='wp-login.php';
+          check(count($hooks['registration_errors'](new WP_Error())->codes)===1,'native fallback blocks');
           ob_start(); $hooks['woocommerce_register_form'](); $html=ob_get_clean();
           check(str_contains($html,'emdo_rg_token') && str_contains($html,'hidden'),'form fields present');
           echo "SYNTHETIC_TESTS_OK\n";
@@ -137,23 +142,33 @@ jobs:
           "$php" -l "$source"
           verify() {
             "$php" -d memory_limit=512M "$wp" eval '
-              if (!defined("EMDO_REG_GUARD_VERSION") || !class_exists("WooCommerce") || !has_action("woocommerce_register_form") || !has_filter("woocommerce_process_registration_errors")) { exit(4); }
+              if (!defined("EMDO_REG_GUARD_VERSION") || EMDO_REG_GUARD_VERSION!=="1.1.0" || !class_exists("WooCommerce") || !has_action("woocommerce_register_form") || !has_filter("woocommerce_process_registration_errors") || false===has_action("login_form_register")) { exit(4); }
               $token=emdo_rg_token("woo",time()-10);
-              if (emdo_rg_token_state("woo",$token)!=="valid" || emdo_rg_decision("valid",false,0)!=="allow" || emdo_rg_decision("valid",true,0)!=="honeypot") { exit(5); }
+              if (emdo_rg_token_state("woo",$token)!=="valid" || emdo_rg_decision("valid",false,0)!=="allow" || emdo_rg_decision("valid",true,0)!=="honeypot" || emdo_rg_decision("missing_or_invalid",false,0)!=="token") { exit(5); }
+              if (get_option("woocommerce_enable_myaccount_registration")!=="yes") { exit(6); }
+              echo "NATIVE_INTERCEPT_AND_WOO_REGISTRATION_VERIFIED".PHP_EOL;
               echo "LIVE_REGISTRATION_GUARD_VERIFIED_NO_USERS_CREATED" . PHP_EOL;
             ' --path="$root" --allow-root
           }
+          backup=""
           if [ -f "$dest" ]; then
-            cmp -s "$dest" "$source" || { echo 'Existing plugin differs; refusing overwrite'; exit 1; }
-            verify
-            exit 0
+            if cmp -s "$dest" "$source"; then verify; exit 0; fi
+            # Refuse to overwrite any unrecognized production changes.
+            old_blob=$("$php" -r '$x=file_get_contents($argv[1]); echo sha1("blob ".strlen($x).chr(0).$x);' "$dest")
+            test "$old_blob" = "1bb320c4695442e02a4d1a03baa56061e9caab70" || { echo 'Unexpected previous version'; exit 7; }
+            backup=$(mktemp /tmp/emdo-registration-backup.XXXXXXXX)
+            cp "$dest" "$backup"
           fi
-          install -m 0644 "$source" "$dest"
+          pending="$dest.pending"
+          install -m 0644 "$source" "$pending"
+          mv -f "$pending" "$dest"
           if ! cmp -s "$dest" "$source" || ! verify; then
-            rm -f -- "$dest"
-            echo 'Failed verification; rolled back new plugin' >&2
+            if [ -n "$backup" ]; then install -m 0644 "$backup" "$pending"; mv -f "$pending" "$dest"; else rm -f "$dest"; fi
+            rm -f "$pending"
+            echo 'Failed verification; previous plugin restored' >&2
             exit 1
           fi
+          if [ -n "$backup" ]; then rm -f "$backup"; fi
           echo 'PRODUCTION_INSTALL_VERIFIED'
           REMOTE
       - name: Confirm public account page without submitting a registration
@@ -164,3 +179,13 @@ jobs:
           grep -q 'emdo_rg_token' /tmp/emdo-account.html
           grep -q 'emdo_rg_reference' /tmp/emdo-account.html
           echo 'PUBLIC_REGISTRATION_FIELDS_VERIFIED'
+          for method in GET POST; do
+            args=()
+            if [ "$method" = POST ]; then args=(-X POST --data 'emdo_probe=1'); fi
+            code=$(curl -sS --connect-timeout 10 --max-time 30 "${args[@]}" -D /tmp/emdo-native-headers -o /tmp/emdo-native-body -w '%{http_code}' 'https://www.elmercadodeorigen.com/wp-login.php?action=register')
+            if [ "$method" = GET ]; then test "$code" = 302; else test "$code" = 303; fi
+            grep -Eiq '^location: https://(www\.)?elmercadodeorigen\.com/mi-cuenta/?([?#[:space:]]|$)' /tmp/emdo-native-headers
+            ! grep -qi 'id="registerform"' /tmp/emdo-native-body
+            echo "NATIVE_${method}_REDIRECT_VERIFIED"
+          done
+          echo 'NO_TEST_ACCOUNTS_CREATED'

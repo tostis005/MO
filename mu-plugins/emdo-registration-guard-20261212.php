@@ -2,11 +2,11 @@
 /**
  * Plugin Name: EMDO - Protección local de altas
  * Description: Protección conservadora del registro público y métricas agregadas sin servicios externos.
- * Version: 1.0.0
+ * Version: 1.1.0
  */
 if (!defined('ABSPATH')) { exit; }
 
-define('EMDO_REG_GUARD_VERSION', '1.0.0');
+define('EMDO_REG_GUARD_VERSION', '1.1.0');
 
 function emdo_rg_token($scope, $now = null) {
     $time = (int) ($now ?? time());
@@ -62,10 +62,10 @@ function emdo_rg_bad_token_attempts($ip, $now = null) {
 }
 
 function emdo_rg_decision($state, $trap, $bad_count) {
-    // A fast form is not sufficient evidence. Missing/stale tokens by themselves
-    // are not blocked: old cached pages and alternative clients remain usable.
-    if (($state === 'valid' || $state === 'fast') && $trap) { return 'honeypot'; }
-    if ($state === 'missing_or_invalid' && $bad_count > 30) { return 'rate'; }
+    // Require a genuine signed standalone registration form. Fast humans
+    // remain allowed. Checkout and integration APIs never use this gate.
+    if ($trap) { return 'honeypot'; }
+    if ($state === 'missing_or_invalid') { return $bad_count > 30 ? 'rate' : 'token'; }
     return 'allow';
 }
 
@@ -92,24 +92,45 @@ function emdo_rg_validate($errors, $scope) {
 // Scope: the classic WooCommerce standalone registration handler only.
 // Never hook woocommerce_registration_errors (also used by checkout).
 add_action('woocommerce_register_form', static function() { emdo_rg_fields('woo'); }, 20);
+// This hook is specific to WC_Form_Handler::process_registration.
+// Do not trust caller-supplied checkout fields as a reason to bypass it.
 add_filter('woocommerce_process_registration_errors', static function($errors) {
-    if (isset($_POST['register']) && !isset($_POST['woocommerce-process-checkout-nonce']) &&
-        !isset($_POST['woocommerce_checkout_place_order']) && !(defined('WC_DOING_AJAX') && WC_DOING_AJAX)) {
-        return emdo_rg_validate($errors, 'woo');
+    return emdo_rg_validate($errors, 'woo');
+}, 20, 1);
+
+// Close only the native wp-login.php registration action identified in the
+// audit. Do not change users_can_register globally: marketplace extensions
+// may depend on it. Login, password reset and authenticated API are unchanged.
+function emdo_rg_native_target() {
+    return function_exists('wc_get_page_permalink') ? wc_get_page_permalink('myaccount') : home_url('/mi-cuenta/');
+}
+add_action('login_form_register', static function() {
+    $post = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
+    if ($post) {
+        emdo_rg_record('native_attempt');
+        emdo_rg_record('native_blocked_closed');
+    }
+    nocache_headers();
+    wp_safe_redirect(emdo_rg_native_target(), $post ? 303 : 302);
+    exit;
+}, 0);
+add_filter('register_url', static function($url) {
+    return emdo_rg_native_target();
+}, 20);
+add_filter('registration_errors', static function($errors) {
+    if ($errors instanceof WP_Error && ($GLOBALS['pagenow'] ?? '') === 'wp-login.php') {
+        $errors->add('emdo_native_registration_closed', __('Utiliza Mi cuenta para registrarte.', 'emdo-registration-guard'));
     }
     return $errors;
 }, 20, 1);
 
-// Native WordPress registration only. No login, checkout, REST, vendor or
-// administrative registration filter changes.
-add_action('register_form', static function() { emdo_rg_fields('native'); }, 20);
-add_filter('registration_errors', static function($errors) {
-    if (($GLOBALS['pagenow'] ?? '') === 'wp-login.php' &&
-        isset($_REQUEST['action']) && $_REQUEST['action'] === 'register') {
-        return emdo_rg_validate($errors, 'native');
+// WooCommerce normally excludes its account page from caches. Also emit
+// no-cache headers for this page explicitly to avoid serving expired forms.
+add_action('template_redirect', static function() {
+    if (function_exists('is_account_page') && is_account_page() && !is_user_logged_in()) {
+        nocache_headers();
     }
-    return $errors;
-}, 20, 1);
+}, 0);
 
 // Observe successful registrations through other routes too, without blocking.
 add_action('user_register', static function() {
@@ -130,7 +151,8 @@ add_action('wp_dashboard_setup', static function() {
             if ($day < gmdate('Y-m-d', time() - 13 * DAY_IN_SECONDS)) { continue; }
             $attempts = (int)($row['woo_attempt'] ?? 0) + (int)($row['native_attempt'] ?? 0);
             $blocked = (int)($row['woo_blocked_honeypot'] ?? 0) + (int)($row['native_blocked_honeypot'] ?? 0) +
-                (int)($row['woo_blocked_rate'] ?? 0) + (int)($row['native_blocked_rate'] ?? 0);
+                (int)($row['woo_blocked_rate'] ?? 0) + (int)($row['native_blocked_rate'] ?? 0) +
+                (int)($row['woo_blocked_token'] ?? 0) + (int)($row['native_blocked_closed'] ?? 0);
             $created = (int)($row['woo_created'] ?? 0) + (int)($row['native_created'] ?? 0);
             echo '<tr><td>' . esc_html($day) . '</td><td>' . $attempts . '</td><td>' . $blocked . '</td><td>' . $created . '</td><td>' . (int)($row['other_created'] ?? 0) . '</td></tr>';
         }
