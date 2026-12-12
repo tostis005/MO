@@ -89,10 +89,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends sshpass >/dev/null
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
           chmod 600 ~/.ssh/known_hosts
-          ssh=(ssh -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
-          scp=(scp -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -P "$port")
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          scp=(scp -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -P "$port")
           remote="/tmp/emdo-registration-${GITHUB_RUN_ID}.php"
           sshpass -e "${ssh[@]}" "$USER@$HOST" 'true'
           sshpass -e "${scp[@]}" mu-plugins/emdo-registration-guard-20261212.php "$USER@$HOST:$remote"
