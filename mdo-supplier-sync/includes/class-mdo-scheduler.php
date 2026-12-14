@@ -206,7 +206,9 @@ final class MDO_Scheduler {
 			if ( $restored && 'unchanged' === $result ) {
 				$result = 'updated';
 			}
-			if ( $forced_recheck && 'unchanged' === $result ) { $result = 'updated'; }
+			if ( 'unchanged' === $result && ( $forced_recheck || self::needs_stock_reconciliation( $supplier_id, $product ) ) ) {
+				$result = 'updated';
+			}
 			self::increment_run( $run_id, $result );
 			if ( $restored && $forced_recheck && ! empty( $woo_id ) ) {
 				delete_post_meta( $woo_id, '_mdo_tropitop_sync_uncertain' );
@@ -251,6 +253,60 @@ final class MDO_Scheduler {
 			self::log_event( $run_id, $supplier_id, 'product_error', 'error', $error->getMessage(), array( 'url' => $url ) );
 		}
 		self::finish_if_complete( $run_id, $supplier, $trigger_type );
+	}
+
+	/**
+	 * A source hash can be committed before WooCommerce saves successfully.
+	 * Compare the actual persisted Woo stock, not filtered storefront getters.
+	 * Only reconcile verified stock of linked, published, non-excluded items.
+	 */
+	private static function needs_stock_reconciliation( int $supplier_id, array $payload ): bool {
+		global $wpdb;
+		$source = (string) ( $payload['stock_status'] ?? '' );
+		if ( ! in_array( $source, array( 'instock', 'outofstock' ), true ) ) {
+			return false;
+		}
+		$table = MDO_Database::table( 'source_products' );
+		$row = $wpdb->get_row( $wpdb->prepare(
+			"SELECT status,wc_product_id,source_hash FROM {$table} WHERE supplier_id=%d AND source_url=%s ORDER BY id DESC LIMIT 1",
+			$supplier_id, (string) $payload['source_url']
+		), ARRAY_A );
+		if ( ! $row || 'active' !== $row['status'] || empty( $row['wc_product_id'] ) ) {
+			return false;
+		}
+		$p = wc_get_product( (int) $row['wc_product_id'] );
+		if ( ! $p || 'publish' !== $p->get_status( 'edit' ) || 'hidden' === $p->get_catalog_visibility( 'edit' ) ) {
+			return false;
+		}
+		if ( $source !== $p->get_stock_status( 'edit' ) ) {
+			return true;
+		}
+		if ( $p->is_type( 'variable' ) ) {
+			$expected = array();
+			foreach ( (array) ( $payload['variations'] ?? array() ) as $v ) {
+				if ( empty( $v['attributes'] ) || ! isset( $v['display_price'] ) || ! is_numeric( $v['display_price'] ) || ! array_key_exists( 'is_in_stock', $v ) || ! is_bool( $v['is_in_stock'] ) && ! in_array( $v['is_in_stock'], array( 0, 1, '0', '1' ), true ) ) {
+					continue;
+				}
+				$key = ! empty( $v['variation_id'] ) ? (string) $v['variation_id'] : hash( 'sha256', (string) wp_json_encode( $v['attributes'] ) );
+				$expected[ $key ] = ! empty( $v['is_in_stock'] ) ? 'instock' : 'outofstock';
+			}
+			foreach ( $p->get_children() as $id ) {
+				$key = (string) get_post_meta( $id, '_emdo_source_variation_id', true );
+				if ( '' === $key || ! isset( $expected[ $key ] ) ) {
+					continue;
+				}
+				$v = wc_get_product( $id );
+				if ( $v && $expected[ $key ] !== $v->get_stock_status( 'edit' ) ) {
+					return true;
+				}
+				unset( $expected[ $key ] );
+			}
+			if ( $expected ) {
+				return true;
+			}
+		}
+		$applied = (string) get_post_meta( $p->get_id(), '_emdo_source_hash', true );
+		return '' !== $applied && $applied !== (string) $row['source_hash'];
 	}
 
 	/**
