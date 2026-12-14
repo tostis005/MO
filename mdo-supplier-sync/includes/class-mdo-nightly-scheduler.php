@@ -115,15 +115,15 @@ final class MDO_Nightly_Scheduler {
 		$cutoff = wp_date( 'Y-m-d H:i:s', time() - self::STALE_SECONDS );
 		$stale  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, supplier_id, errors_count FROM {$runs} WHERE status = 'running' AND started_at < %s ORDER BY id ASC",
-				$cutoff
+				"SELECT r.id, r.supplier_id, r.errors_count FROM {$runs} r WHERE r.status = 'running' AND r.started_at < %s AND NOT EXISTS (SELECT 1 FROM {$events} e WHERE e.run_id = r.id AND e.created_at >= %s) ORDER BY r.id ASC",
+				$cutoff, $cutoff
 			),
 			ARRAY_A
 		);
 		foreach ( $stale ?: array() as $run ) {
 			$run_id      = (int) $run['id'];
 			$supplier_id = (int) $run['supplier_id'];
-			$message     = 'Ejecución cerrada automáticamente por el watchdog tras superar 2 horas en estado running. Puede volver a lanzarse con seguridad.';
+			$message     = 'Ejecución cerrada automáticamente por el watchdog tras superar 2 horas sin actividad registrada. Puede volver a lanzarse con seguridad.';
 			$updated = $wpdb->update(
 				$runs,
 				array(
