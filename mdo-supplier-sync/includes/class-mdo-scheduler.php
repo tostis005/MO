@@ -67,6 +67,12 @@ final class MDO_Scheduler {
 			return;
 		}
 
+		// Avoid two overlapping full scans for the same supplier.
+		global $wpdb;
+		$runs = MDO_Database::table( 'sync_runs' );
+		if ( $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$runs} WHERE supplier_id=%d AND status='running' LIMIT 1", $supplier_id ) ) ) {
+			return;
+		}
 		$run_id = self::create_run( $supplier_id, $trigger_type );
 		try {
 			$connector = self::connector_class( $supplier );
@@ -160,6 +166,12 @@ final class MDO_Scheduler {
 	public static function process_product( int $supplier_id, int $run_id, string $url, string $trigger_type = 'scheduled' ): void {
 		$supplier = MDO_Supplier_Repository::find( $supplier_id );
 		if ( ! $supplier ) {
+			return;
+		}
+		// Actions left over from an expired scan must not race a fresh scan.
+		global $wpdb;
+		$run_table = MDO_Database::table( 'sync_runs' );
+		if ( 'running' !== $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$run_table} WHERE id=%d AND supplier_id=%d", $run_id, $supplier_id ) ) ) {
 			return;
 		}
 		$source_urls = MDO_Supplier_Repository::source_urls( (string) $supplier['source_url'] );
