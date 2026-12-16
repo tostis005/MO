@@ -43,6 +43,38 @@ jobs:
           php -l elmercadodeorigen-child/templates/navidad-2026-landing.php
           php -l .github/scripts/navidad-2026-mu-loader.php
           php -l elmercadodeorigen-child/inc/navidad-2026-promo.php
+          node --check .github/scripts/navidad-2026-sitewide-check.js
+          php <<'PHP'
+          <?php
+          define('ABSPATH', __DIR__);
+          function add_action(...$args) {}
+          function add_filter(...$args) {}
+          function get_option($key) { return 0; }
+          function home_url($path) { return 'https://www.elmercadodeorigen.com' . $path; }
+          function esc_url($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function esc_attr($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function esc_html($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function wc_format_localized_decimal($value) { return str_replace('.', ',', (string) $value); }
+          class MDO_Club {
+            public static bool $active = true;
+            public static function rewards_visible() { return self::$active; }
+            public static function percent() { return 2.5; }
+          }
+          require 'elmercadodeorigen-child/inc/navidad-2026-promo.php';
+          foreach (['home','shop'] as $surface) {
+            $html = emdo_navidad_promo_markup_2026($surface);
+            if (!str_contains($html, 'data-emdo-club-promo="1"') || !str_contains($html, '/club/') || !str_contains($html, '2,5 %') || str_contains($html, 'cestas-navidad')) throw new RuntimeException('Invalid Club banner: '.$surface);
+          }
+          MDO_Club::$active = false;
+          if (str_contains(emdo_navidad_promo_markup_2026('home'), '2,5 %')) throw new RuntimeException('Disabled rewards advertised');
+          foreach (['post','journal','related'] as $surface) {
+            if (!str_contains(emdo_navidad_promo_markup_2026($surface), '/cestas-navidad-empresas-2026/') || str_contains(emdo_navidad_promo_markup_2026($surface), 'data-emdo-club-promo')) throw new RuntimeException('Christmas scope changed: '.$surface);
+          }
+          $shop = '<main><header class="emo-shop-title-block"><h1>Tienda</h1></header></main>';
+          $first = emdo_navidad_shop_first_paint_20261013($shop);
+          if (!str_contains($first, '<header class="emo-shop-title-block"><aside') || emdo_navidad_shop_first_paint_20261013($first) !== $first) throw new RuntimeException('Shop banner placement or duplicate');
+          echo "CLUB_STOREFRONT_BANNER_OK\n";
+          PHP
           sh -n .github/scripts/navidad-2026-production-install.sh
           test -s elmercadodeorigen-child/assets/css/navidad-2026.css
           test -s elmercadodeorigen-child/assets/css/navidad-2026-promo.css
