@@ -73,20 +73,21 @@ final class MDO_Club {
 			&& ! self::product_kind( (int) $product->get_id() ) && $product->is_in_stock() && $product->is_purchasable()
 			&& ( $product->is_type( 'simple' ) || $product->is_type( 'variable' ) || $product->is_type( 'variation' ) );
 	}
-	/** Variable products use a "from" estimate only when cached prices include tax. */
+	/** Only quote a fixed euro amount when all variation prices agree, including tax. */
 	private static function reward_product_base( $product ): ?int {
 		if ( $product->is_type( 'variable' ) ) {
 			if ( wc_tax_enabled() && 'incl' !== get_option( 'woocommerce_tax_display_shop' ) ) { return null; }
 			$price = $product->get_variation_price( 'min', true );
-			return '' === $price ? null : MDO_Club_Ledger::cents( $price );
+			$max = $product->get_variation_price( 'max', true );
+			return '' === $price || '' === $max || (float) $price !== (float) $max ? null : MDO_Club_Ledger::cents( $price );
 		}
 		return MDO_Club_Ledger::cents( wc_get_price_including_tax( $product ) );
 	}
-	private static function reward_label( ?int $cents, bool $from = false ): string {
+	private static function reward_label( ?int $cents ): string {
 		if ( null === $cents || $cents <= 0 ) {
 			return 'Acumula ' . esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % en tu monedero';
 		}
-		return 'Acumula ' . ( $from ? 'desde ' : '' ) . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
+		return 'Acumula ' . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
 	}
 	private static function reward_icon(): string {
 		return '<svg class="mdo-reward-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5a2 2 0 0 1 2-2h12M21 11h-5a2 2 0 0 0 0 4h5"/><path d="M16 13h.01"/></svg>';
@@ -100,9 +101,9 @@ final class MDO_Club {
 		$cents = null === $base ? null : self::preview_cents( $base );
 		?>
 		<aside class="mdo-reward-preview mdo-reward-preview--product" data-mdo-base="<?php echo esc_attr( null === $base ? '' : (string) $base ); ?>" data-mdo-variable="<?php echo $variable ? '1' : '0'; ?>" data-mdo-rate="<?php echo esc_attr( (string) self::percent() ); ?>" data-mdo-currency="<?php echo esc_attr( get_woocommerce_currency() ); ?>">
-			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong class="mdo-reward-label" aria-live="polite"><?php echo self::reward_label( $cents, $variable ); ?></strong></div>
-			<small>Con Club EMDO, úsalo desde tu próxima compra, sin importe mínimo.</small>
-			<small>Importe estimado. Compra con tu sesión iniciada.</small>
+			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong class="mdo-reward-label" aria-live="polite"><?php echo self::reward_label( $cents ); ?></strong></div>
+			<small>Podrás utilizarlo en tu próxima compra, sin importe mínimo.</small>
+			<small><?php if ( $variable && null === $base ) : ?><span class="mdo-reward-choice">Elige tus opciones para ver cuánto acumularás. </span><?php endif; ?>Compra con tu sesión iniciada. Importe estimado.</small>
 			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">¿Cómo funciona el monedero?</a>
 		</aside>
 		<?php
@@ -116,7 +117,7 @@ final class MDO_Club {
 		?>
 		<div class="mdo-reward-preview--catalog"><?php echo self::reward_icon(); ?><span><?php
 			if ( null !== $cents && $cents > 0 ) {
-				echo ( $product->is_type( 'variable' ) ? 'Desde ' : '+' ) . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
+				echo '+' . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
 			} else {
 				echo esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % en tu monedero';
 			}
@@ -140,8 +141,8 @@ final class MDO_Club {
 		if ( $cents <= 0 ) { return; }
 		?>
 		<tr class="mdo-reward-cart"><th colspan="2"><div class="mdo-reward-preview mdo-reward-preview--cart">
-			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong><?php echo self::reward_label( $cents ); ?> con este pedido</strong></div>
-			<small>Saldo estimado sobre los productos, sin envío. Compra con tu sesión iniciada.</small>
+			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong>Con este pedido acumularás <?php echo wp_kses_post( self::funds_html( $cents ) ); ?></strong></div>
+			<small>Añadiremos el saldo a tu monedero cuando confirmemos el pago. Recuerda comprar con tu sesión iniciada. Importe estimado, sin gastos de envío.</small>
 			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">Conoce Club EMDO</a>
 		</div></th></tr>
 		<?php
@@ -152,7 +153,7 @@ final class MDO_Club {
 			|| false !== strpos( $content, 'mdo-reward-preview--home' ) ) { return $content; }
 		$banner = '<section class="emo-section mdo-reward-preview--home"><div class="emo-shell"><div class="mdo-reward-preview">'
 			. '<div class="mdo-reward-heading">' . self::reward_icon() . '<strong>Club EMDO · Cada compra tiene su recompensa</strong></div>'
-			. '<p>Directamente del productor. Acumula ' . esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % de tus compras de productos y ahorra en la siguiente, sin importe mínimo para canjear tu saldo. Compra con tu sesión iniciada.</p>'
+			. '<p>Disfruta de tus productos favoritos y recupera el ' . esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % de su importe en tu monedero. El saldo será tuyo para la próxima compra, elijas el productor que elijas. Solo tienes que comprar con tu sesión iniciada.</p>'
 			. '<a href="' . esc_url( self::reward_info_url() ) . '">Descubre cómo funciona el monedero</a></div></div></section>';
 		// Place inside the existing storefront home wrapper, immediately before its story.
 		$story = strpos( $content, '<section class="emo-section emo-story"' );
@@ -181,9 +182,10 @@ final class MDO_Club {
 				var label=box.querySelector('.mdo-reward-label'), original=label.innerHTML,
 					form=box.closest('.summary')?.querySelector('form.cart')||document.querySelector('form.cart');
 				if(!form)return;
-				var variable=box.dataset.mdoVariable==='1', initial=box.dataset.mdoBase, base=variable?null:(initial===''?null:Number(initial)), rate=Number(box.dataset.mdoRate);
+				var variable=box.dataset.mdoVariable==='1', initial=box.dataset.mdoBase, base=initial===''?null:Number(initial), rate=Number(box.dataset.mdoRate);
 				var money=new Intl.NumberFormat('es-ES',{style:'currency',currency:box.dataset.mdoCurrency||'EUR'});
 				function render(){
+					var choice=box.querySelector('.mdo-reward-choice');if(choice)choice.hidden=base!==null;
 					if(base===null||!Number.isFinite(base)){label.innerHTML=original;return;}
 					var input=form.querySelector('input.qty'), qty=input?Number(input.value):1;
 					if(!Number.isFinite(qty)||qty<=0){label.innerHTML=original;return;}
@@ -198,7 +200,7 @@ final class MDO_Club {
 				}
 				if(window.jQuery){
 					window.jQuery(form).on('found_variation.mdoReward',function(e,v){base=typeof v.mdo_reward_base_cents==='number'?v.mdo_reward_base_cents:null;render();})
-						.on('reset_data.mdoReward hide_variation.mdoReward',function(){base=null;render();});
+						.on('reset_data.mdoReward hide_variation.mdoReward',function(){base=initial===''?null:Number(initial);render();});
 				}
 				form.addEventListener('input',render);form.addEventListener('change',render);
 				selected();render();
@@ -384,7 +386,7 @@ final class MDO_Club {
 					<?php self::redeem_form(); ?>
 				</section>
 			</div>
-			<section class="mdo-club-card"><h3>Mis recompensas</h3><p><?php if ( self::enabled( 'rewards' ) ) : ?>Recibe <?php echo esc_html( (string) self::percent() ); ?> % de las compras válidas, una vez completadas. Las recompensas se acumulan en el mismo monedero.<?php else : ?>Próximamente: acumula recompensas con tus compras para gastar en próximos pedidos.<?php endif; ?></p></section>
+			<section class="mdo-club-card"><h3>Mis recompensas</h3><p><?php if ( self::enabled( 'rewards' ) ) : ?>Cada vez que compras productos con tu cuenta, recuperas el <?php echo esc_html( wc_format_localized_decimal( self::percent() ) ); ?> % de su importe en este monedero. Cuando se confirme el pago, podrás consultar tu recompensa aquí.<?php if ( self::rewards_visible() ) : ?> Utiliza todo o parte de tu saldo en otra compra, sin importe mínimo. <a href="<?php echo esc_url( self::reward_info_url() ); ?>">Conoce las ventajas del Club EMDO</a>.<?php endif; ?><?php else : ?>Próximamente: acumula recompensas con tus compras para gastar en próximos pedidos.<?php endif; ?></p></section>
 			<section class="mdo-club-card"><h3>Movimientos</h3>
 				<table><thead><tr><th>Fecha</th><th>Concepto</th><th>Importe</th></tr></thead><tbody>
 				<?php foreach ( MDO_Club_Ledger::movements( $user ) as $line ) : ?>
@@ -420,20 +422,48 @@ final class MDO_Club {
 	}
 	public static function landing(): string {
 		ob_start(); self::styles(); ?>
-		<div class="mdo-club"><div class="mdo-club-hero"><span>EL MERCADO DE ORIGEN</span><h2>Club EMDO</h2><p>Comprar bien también tiene recompensa.</p></div>
-			<section class="mdo-club-card"><h3><?php echo self::enabled( 'rewards' ) ? 'Recupera ' . esc_html( (string) self::percent() ) . ' % en tus compras' : 'Tus compras tendrán recompensa'; ?></h3><p><?php echo self::enabled( 'rewards' ) ? 'Una vez completado tu pedido, recibes saldo en tu monedero para gastar en futuras compras válidas.' : 'Estamos preparando las ventajas de Club EMDO.'; ?></p>
+		<div class="mdo-club mdo-club-landing">
+			<div class="mdo-club-hero">
+				<span>EL MERCADO DE ORIGEN · CLUB EMDO</span>
+				<h2>Tus compras de hoy te ayudan a ahorrar mañana</h2>
+				<p><?php if ( self::rewards_visible() ) : ?>Queremos agradecerte que elijas comprar con nosotros. Por eso, cada vez que disfrutas de los productos de nuestros productores, una parte de lo que pagas vuelve a tu monedero.<?php else : ?>Descubre tu monedero y las ventajas del Club EMDO.<?php endif; ?></p>
+			</div>
 			<?php if ( self::rewards_visible() ) : ?>
-				<div class="mdo-reward-preview">
-					<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong>Cada compra tiene su recompensa</strong></div>
-					<p>Acumula <?php echo esc_html( wc_format_localized_decimal( self::percent() ) ); ?> % del importe de los productos que compres y utiliza el saldo desde tu siguiente compra, sin importe mínimo para canjearlo.</p>
-					<p>Compra a un productor y aprovecha tu saldo en otro. El monedero es común a El Mercado de Origen.</p>
-					<p><strong>Cómo funciona:</strong> crea tu cuenta o inicia sesión antes de realizar el pedido. Calculamos la recompensa sobre los productos con IVA, después de descuentos, sin incluir gastos de envío ni otros cargos. No generan recompensa las recargas ni las tarjetas regalo. El saldo se abona cuando se confirma el pago y puede utilizarse en futuras compras válidas.</p>
-					<a href="<?php echo esc_url( wc_get_account_endpoint_url( 'monedero' ) ); ?>">Ver mi monedero</a>
+			<section class="mdo-club-card mdo-club-reward-intro">
+				<h3>Recupera el <?php echo esc_html( wc_format_localized_decimal( self::percent() ) ); ?> % de tus compras de productos</h3>
+				<p>No son puntos ni necesitas guardar cupones. Acumulas euros en tu monedero y puedes utilizarlos para pagar todo o parte de otro pedido, sin importe mínimo para usar tu saldo.</p>
+				<?php if ( self::preview_cents( 10000 ) > 0 ) : ?>
+				<p class="mdo-club-reward-example"><strong>Un ejemplo:</strong> si compras 100 € en productos, recibirás <?php echo wp_kses_post( self::funds_html( self::preview_cents( 10000 ) ) ); ?> en tu monedero para tu próxima compra.</p>
+				<?php endif; ?>
+			</section>
+			<section class="mdo-club-card">
+				<h3>Así de fácil</h3>
+				<div class="mdo-club-reward-steps">
+					<div><span aria-hidden="true">01</span><h4>Compra como siempre</h4><p>Crea una cuenta gratuita o inicia sesión y elige los productos que más te gusten.</p></div>
+					<div><span aria-hidden="true">02</span><h4>Acumula saldo</h4><p>Cuando confirmemos el pago de tu pedido, añadiremos tu recompensa al monedero. Puedes consultar tu saldo y tus movimientos en cualquier momento.</p></div>
+					<div><span aria-hidden="true">03</span><h4>Disfruta de tu ahorro</h4><p>En tu siguiente pedido, elige cuánto saldo quieres utilizar al finalizar la compra. Si lo prefieres, guárdalo para otra ocasión.</p></div>
 				</div>
+				<a class="button" href="<?php echo esc_url( wc_get_account_endpoint_url( 'monedero' ) ); ?>">Ir a mi monedero</a>
+			</section>
+			<section class="mdo-club-card">
+				<h3>Un monedero para todos nuestros productores</h3>
+				<p>Imagina que hoy compras aceite de oliva y la próxima vez te apetece un buen jamón. El saldo que has acumulado con el aceite te servirá también para el jamón. Esa es una de las ventajas de comprar en El Mercado de Origen.</p>
+			</section>
+			<section class="mdo-club-card mdo-club-reward-faq">
+				<h3>Preguntas frecuentes</h3>
+				<details><summary>¿Tengo que hacer algo especial para acumular saldo?</summary><p>No. Solo necesitas comprar con tu sesión iniciada. La recompensa se añade automáticamente cuando se confirma el pago.</p></details>
+				<details><summary>¿Sobre qué importe se calcula mi recompensa?</summary><p>Sobre el precio de los productos, con IVA y después de aplicar descuentos. No se incluyen los gastos de envío, otros cargos, las recargas de saldo ni las tarjetas regalo.</p></details>
+				<details><summary>¿Hay un importe mínimo para utilizar el saldo?</summary><p>No. Puedes usar todo o parte del saldo disponible en otra compra de productos, hasta cubrir el importe del pedido. Las condiciones habituales de cada producto y envío siguen siendo aplicables.</p></details>
+				<details><summary>¿Dónde puedo consultar mi saldo?</summary><p>En Mi cuenta, dentro de Club EMDO, encontrarás tu monedero y el historial de movimientos.</p></details>
+			</section>
 			<?php endif; ?>
-			<p>También puedes guardar saldo y canjear varias tarjetas regalo en tu monedero.</p>
-			<a class="button" href="<?php echo esc_url( wc_get_page_permalink( 'myaccount' ) ); ?>">Ir a Mi cuenta</a>
-			<a class="button" href="<?php echo esc_url( get_permalink( (int) get_option( 'mdo_club_gift_page' ) ) ); ?>">Tarjetas regalo</a></section></div>
+			<section class="mdo-club-card">
+				<h3>Tu monedero, también para regalar</h3>
+				<p>Además de las recompensas de tus compras, puedes consultar tu saldo y, cuando estén disponibles, recargarlo o canjear tarjetas regalo.</p>
+				<a class="button" href="<?php echo esc_url( wc_get_account_endpoint_url( 'monedero' ) ); ?>">Mi monedero</a>
+				<a class="button" href="<?php echo esc_url( get_permalink( (int) get_option( 'mdo_club_gift_page' ) ) ); ?>">Tarjetas regalo</a>
+			</section>
+		</div>
 		<?php return (string) ob_get_clean();
 	}
 	private static function amount_buttons(): void {
@@ -490,6 +520,7 @@ final class MDO_Club {
 	private static function styles(): void {
 		?><style>
 		.mdo-club{max-width:920px;margin:20px auto;color:#224334;font-family:inherit}
+		.mdo-club-landing .mdo-club-reward-example{background:#f0f5ed;border-radius:10px;padding:14px 16px;margin:14px 0 0;color:#28533a}.mdo-club-landing .mdo-club-reward-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:20px 0}.mdo-club-landing .mdo-club-reward-steps>div{border:1px solid #e0e8db;border-radius:12px;padding:16px}.mdo-club-landing .mdo-club-reward-steps span{color:#58714d;font-weight:700;font-size:12px}.mdo-club-landing .mdo-club-reward-steps h4{font-size:17px;margin:8px 0;color:#224334}.mdo-club-landing .mdo-club-reward-steps p{margin:0;line-height:1.6}.mdo-club-landing .mdo-club-reward-faq details{border-top:1px solid #dfe6db;padding:14px 0}.mdo-club-landing .mdo-club-reward-faq summary{cursor:pointer;color:#224334;font-weight:650}.mdo-club-landing .mdo-club-reward-faq details p{margin:10px 0 0;line-height:1.6}@media(max-width:720px){.mdo-club-landing .mdo-club-reward-steps{grid-template-columns:1fr;gap:10px}}
 		.mdo-club-hero{background:#193e30;color:#fff7e8;border-radius:20px;padding:34px;margin-bottom:22px}
 		.mdo-club-hero>span{font-size:11px;letter-spacing:.17em;font-weight:750;opacity:.8}
 		.mdo-club-hero h2{color:#fff7e8;margin:12px 0;font-size:clamp(26px,4vw,42px)}

@@ -144,4 +144,12 @@ $options['mdo_club_rewards_enabled'] = 'no';
 check(!MDO_Club::rewards_visible(), 'Disabled reward switch suppresses promotional UI');
 check(2 === count(MDO_Club_Ledger::$credits), 'Preview never adds new ledger entries');
 
+
+$source = file_get_contents(dirname(__DIR__) . '/mdo-supplier-sync/includes/class-mdo-club.php');
+check(!str_contains($source, "'desde '") && !str_contains($source, "'Desde '"), 'No from-price labels');
+check(str_contains($source, "get_variation_price( 'max', true )"), 'Different-priced variations use the rate until selected');
+check(str_contains($source, 'mdo_reward_base_cents') && str_contains($source, 'found_variation.mdoReward'), 'Selected variation retains the exact price estimate');
+check(str_contains($source, 'Preguntas frecuentes') && str_contains($source, 'Un monedero para todos nuestros productores'), 'Club landing explains program and shared balance');
+check(str_contains($source, 'self::preview_cents( 10000 )'), 'Example follows live rate');
+
 echo "Club EMDO cashback authenticated checkout and shipping exclusions: OK\n";
