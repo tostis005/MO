@@ -25,6 +25,7 @@ final class MDO_Club {
 		add_action( 'woocommerce_after_shop_loop_item_title', array( __CLASS__, 'catalog_reward_preview' ), 12 );
 		add_filter( 'woocommerce_available_variation', array( __CLASS__, 'variation_reward_data' ), 10, 3 );
 		add_action( 'woocommerce_cart_totals_after_order_total', array( __CLASS__, 'cart_reward_preview' ) );
+		add_filter( 'the_content', array( __CLASS__, 'home_reward_preview' ), 999 );
 		add_action( 'wp_head', array( __CLASS__, 'reward_preview_styles' ) );
 		add_action( 'wp_footer', array( __CLASS__, 'reward_preview_script' ), 99 );
 		add_filter( 'woocommerce_account_menu_items', array( __CLASS__, 'menu_item' ), 35 );
@@ -145,6 +146,18 @@ final class MDO_Club {
 		</div></th></tr>
 		<?php
 	}
+
+	public static function home_reward_preview( string $content ): string {
+		if ( ! self::rewards_visible() || is_admin() || ! is_front_page() || ! in_the_loop() || ! is_main_query()
+			|| false !== strpos( $content, 'mdo-reward-preview--home' ) ) { return $content; }
+		$banner = '<section class="emo-section mdo-reward-preview--home"><div class="emo-shell"><div class="mdo-reward-preview">'
+			. '<div class="mdo-reward-heading">' . self::reward_icon() . '<strong>Club EMDO · Cada compra tiene su recompensa</strong></div>'
+			. '<p>Directamente del productor. Acumula ' . esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % de tus compras de productos y ahorra en la siguiente, sin importe mínimo para canjear tu saldo. Compra con tu sesión iniciada.</p>'
+			. '<a href="' . esc_url( self::reward_info_url() ) . '">Descubre cómo funciona el monedero</a></div></div></section>';
+		// Place inside the existing storefront home wrapper, immediately before its story.
+		$story = strpos( $content, '<section class="emo-section emo-story"' );
+		return false === $story ? $content . $banner : substr_replace( $content, $banner, $story, 0 );
+	}
 	public static function reward_preview_styles(): void {
 		if ( ! self::rewards_visible() ) { return; }
 		?>
@@ -152,7 +165,7 @@ final class MDO_Club {
 		.mdo-reward-preview{display:flex;flex-direction:column;align-items:flex-start;gap:4px;background:#f0f5ed;border:1px solid #d7e5d1;border-radius:9px;padding:12px 14px;color:#28533a;font-size:14px;line-height:1.4;text-align:left}
 		.mdo-reward-preview--product{margin:12px 0 16px}.mdo-reward-heading{display:flex;align-items:center;gap:7px}.mdo-reward-heading strong{color:inherit;font-size:14px;font-weight:650}.mdo-reward-icon{flex:none;vertical-align:middle}.mdo-reward-preview small{font-size:12px;color:#42624b;font-weight:400}.mdo-reward-preview a{font-size:12px;color:#28533a;text-decoration:underline;text-underline-offset:2px}
 		.mdo-reward-preview--catalog{display:flex;align-items:center;justify-content:center;gap:4px;color:#28533a;font-size:12px;line-height:1.35;margin:4px 0 6px;text-align:center;white-space:normal}.mdo-reward-preview--catalog .mdo-reward-icon{width:14px;height:14px}.mdo-reward-preview--catalog span{min-width:0}.mdo-reward-preview .woocommerce-Price-amount,.mdo-reward-preview--catalog .woocommerce-Price-amount{color:inherit!important;font-size:inherit!important;white-space:nowrap}
-		.mdo-reward-cart th{padding:8px 0!important;border:0!important}.mdo-reward-preview--cart{margin:0;width:100%;box-sizing:border-box}.mdo-reward-preview--cart strong{font-size:13px}
+		.mdo-reward-preview--home .mdo-reward-preview{padding:22px 24px;gap:8px}.mdo-reward-preview--home p{margin:0}.mdo-reward-preview--home strong{font-size:18px}.mdo-reward-cart th{padding:8px 0!important;border:0!important}.mdo-reward-preview--cart{margin:0;width:100%;box-sizing:border-box}.mdo-reward-preview--cart strong{font-size:13px}
 		@media(max-width:480px){.mdo-reward-preview--catalog{font-size:11px;gap:3px}.mdo-reward-preview--product{padding:10px 12px}}
 		</style>
 		<?php
