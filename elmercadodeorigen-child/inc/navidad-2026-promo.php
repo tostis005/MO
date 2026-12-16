@@ -33,22 +33,36 @@ function emdo_navidad_promo_surface_2026(): string {
 	return '';
 }
 
+/**
+ * Reuse the proven banner placement and layout for Club EMDO on the storefront.
+ * The legacy data attribute is a structural anchor used by the harvest banner
+ * and the no-layout-shift shop renderer, not a visible campaign label.
+ */
+function emdo_club_storefront_promo_2026( string $surface ): string {
+	$page = (int) get_option( 'mdo_club_page' );
+	$link = $page && 'publish' === get_post_status( $page ) ? get_permalink( $page ) : home_url( '/club/' );
+	$active = class_exists( 'MDO_Club' ) && is_callable( array( 'MDO_Club', 'rewards_visible' ) ) && MDO_Club::rewards_visible();
+	$title = 'Club EMDO · Tus compras de hoy te ayudan a ahorrar mañana';
+	$description = $active
+		? 'Recupera el ' . wc_format_localized_decimal( MDO_Club::percent() ) . ' % de tus compras de productos en tu monedero. Úsalo en tu próxima compra, sin importe mínimo. Compra con tu sesión iniciada.'
+		: 'Descubre tu monedero y las ventajas de comprar con tu cuenta en El Mercado de Origen.';
+	$icon = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5a2 2 0 0 1 2-2h12M21 11h-5a2 2 0 0 0 0 4h5M16 13h.01"/></svg>';
+	return '<aside class="emdo-navidad-promo emdo-navidad-promo--' . esc_attr( $surface ) . ' emdo-club-storefront-promo" data-emdo-navidad-promo="2026" data-emdo-club-promo="1" aria-label="Club EMDO · Monedero">'
+		. '<div class="emdo-navidad-promo__inner"><div class="emdo-navidad-promo__copy">'
+		. '<strong class="emdo-navidad-promo__title">' . $icon . esc_html( $title ) . '</strong>'
+		. '<span class="emdo-navidad-promo__description">' . esc_html( $description ) . '</span>'
+		. '</div><a class="emdo-navidad-promo__link" href="' . esc_url( $link ) . '">Descubre tu monedero<span aria-hidden="true"> →</span></a></div></aside>';
+}
+
 function emdo_navidad_promo_markup_2026( string $surface ): string {
+	if ( in_array( $surface, array( 'home', 'shop' ), true ) ) {
+		return emdo_club_storefront_promo_2026( $surface );
+	}
 	$link = esc_url( function_exists( 'emdo_navidad_2026_url' )
 		? emdo_navidad_2026_url()
 		: home_url( '/cestas-navidad-empresas-2026/' ) );
 
-	if ( 'home' === $surface ) {
-		$title = 'Cestas de Navidad para empresas';
-		$description = 'Para empleados y clientes. Presupuestos personalizados.';
-		$cta = 'Solicitar presupuesto';
-		$variant = 'home';
-	} elseif ( 'shop' === $surface ) {
-		$title = '¿Necesitas cestas de Navidad para tu empresa?';
-		$description = 'Dinos cuántas necesitas y tu presupuesto por cesta.';
-		$cta = 'Pedir presupuesto';
-		$variant = 'shop';
-	} elseif ( 'journal' === $surface ) {
+	if ( 'journal' === $surface ) {
 		$title = 'Cestas de Navidad para empleados y clientes';
 		$description = 'Solicita una propuesta personalizada para tu empresa.';
 		$cta = 'Solicitar presupuesto';
@@ -84,6 +98,8 @@ add_filter( 'the_content', static function ( $content ) {
 	if ( false !== strpos( $content, 'data-emdo-navidad-promo' ) ) { return $content; }
 
 	if ( 'home' === $surface && in_the_loop() && is_main_query() ) {
+		// The main banner replaces the secondary Club section to avoid repetition.
+		remove_filter( 'the_content', array( 'MDO_Club', 'home_reward_preview' ), 999 );
 		// La primera sección de la portada es el hero.
 		if ( preg_match( '~</section\s*>~i', $content, $m, PREG_OFFSET_CAPTURE ) ) {
 			$end = $m[0][1] + strlen( $m[0][0] );
