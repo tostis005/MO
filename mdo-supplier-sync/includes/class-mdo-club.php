@@ -21,6 +21,12 @@ final class MDO_Club {
 	}
 	public static function init(): void {
 		add_action( 'init', array( __CLASS__, 'endpoint' ) );
+		add_action( 'woocommerce_single_product_summary', array( __CLASS__, 'product_reward_preview' ), 12 );
+		add_action( 'woocommerce_after_shop_loop_item_title', array( __CLASS__, 'catalog_reward_preview' ), 12 );
+		add_filter( 'woocommerce_available_variation', array( __CLASS__, 'variation_reward_data' ), 10, 3 );
+		add_action( 'woocommerce_cart_totals_after_order_total', array( __CLASS__, 'cart_reward_preview' ) );
+		add_action( 'wp_head', array( __CLASS__, 'reward_preview_styles' ) );
+		add_action( 'wp_footer', array( __CLASS__, 'reward_preview_script' ), 99 );
 		add_filter( 'woocommerce_account_menu_items', array( __CLASS__, 'menu_item' ), 35 );
 		add_action( 'woocommerce_account_monedero_endpoint', array( __CLASS__, 'account' ) );
 		add_shortcode( 'mdo_club_gift_cards', array( __CLASS__, 'gift_page' ) );
@@ -49,6 +55,147 @@ final class MDO_Club {
 		add_action( 'admin_init', array( __CLASS__, 'maybe_create_content' ) );
 		add_action( 'woocommerce_order_refunded', array( __CLASS__, 'refund_notice' ), 10, 2 );
 	}
+
+	/** Public estimates only: never creates a ledger entry or changes totals. */
+	public static function rewards_visible(): bool {
+		return self::enabled( 'rewards' ) && self::enabled( 'checkout' ) && self::percent() > 0;
+	}
+	private static function reward_info_url(): string {
+		$page = (int) get_option( 'mdo_club_page' );
+		return $page && 'publish' === get_post_status( $page ) ? (string) get_permalink( $page ) : home_url( '/club/' );
+	}
+	public static function preview_cents( int $eligible_cents ): int {
+		return max( 0, (int) round( $eligible_cents * self::percent() / 100 ) );
+	}
+	private static function reward_product_eligible( $product ): bool {
+		return $product instanceof WC_Product && ! self::product_kind( (int) ( $product->get_parent_id() ?: $product->get_id() ) )
+			&& ! self::product_kind( (int) $product->get_id() ) && $product->is_in_stock() && $product->is_purchasable()
+			&& ( $product->is_type( 'simple' ) || $product->is_type( 'variable' ) || $product->is_type( 'variation' ) );
+	}
+	/** Variable products use a "from" estimate only when cached prices include tax. */
+	private static function reward_product_base( $product ): ?int {
+		if ( $product->is_type( 'variable' ) ) {
+			if ( wc_tax_enabled() && 'incl' !== get_option( 'woocommerce_tax_display_shop' ) ) { return null; }
+			$price = $product->get_variation_price( 'min', true );
+			return '' === $price ? null : MDO_Club_Ledger::cents( $price );
+		}
+		return MDO_Club_Ledger::cents( wc_get_price_including_tax( $product ) );
+	}
+	private static function reward_label( ?int $cents, bool $from = false ): string {
+		if ( null === $cents || $cents <= 0 ) {
+			return 'Acumula ' . esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % en tu monedero';
+		}
+		return 'Acumula ' . ( $from ? 'desde ' : '' ) . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
+	}
+	private static function reward_icon(): string {
+		return '<svg class="mdo-reward-icon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5a2 2 0 0 1 2-2h12M21 11h-5a2 2 0 0 0 0 4h5"/><path d="M16 13h.01"/></svg>';
+	}
+	public static function product_reward_preview(): void {
+		if ( ! self::rewards_visible() ) { return; }
+		global $product;
+		if ( ! self::reward_product_eligible( $product ) ) { return; }
+		$base = self::reward_product_base( $product );
+		$variable = $product->is_type( 'variable' );
+		$cents = null === $base ? null : self::preview_cents( $base );
+		?>
+		<aside class="mdo-reward-preview mdo-reward-preview--product" data-mdo-base="<?php echo esc_attr( null === $base ? '' : (string) $base ); ?>" data-mdo-variable="<?php echo $variable ? '1' : '0'; ?>" data-mdo-rate="<?php echo esc_attr( (string) self::percent() ); ?>" data-mdo-currency="<?php echo esc_attr( get_woocommerce_currency() ); ?>">
+			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong class="mdo-reward-label" aria-live="polite"><?php echo self::reward_label( $cents, $variable ); ?></strong></div>
+			<small>Con Club EMDO, úsalo desde tu próxima compra, sin importe mínimo.</small>
+			<small>Importe estimado. Compra con tu sesión iniciada.</small>
+			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">¿Cómo funciona el monedero?</a>
+		</aside>
+		<?php
+	}
+	public static function catalog_reward_preview(): void {
+		if ( ! self::rewards_visible() ) { return; }
+		global $product;
+		if ( ! self::reward_product_eligible( $product ) ) { return; }
+		$base = self::reward_product_base( $product );
+		$cents = null === $base ? null : self::preview_cents( $base );
+		?>
+		<div class="mdo-reward-preview--catalog"><?php echo self::reward_icon(); ?><span><?php
+			if ( null !== $cents && $cents > 0 ) {
+				echo ( $product->is_type( 'variable' ) ? 'Desde ' : '+' ) . wp_kses_post( self::funds_html( $cents ) ) . ' en tu monedero';
+			} else {
+				echo esc_html( wc_format_localized_decimal( self::percent() ) ) . ' % en tu monedero';
+			}
+		?></span></div>
+		<?php
+	}
+	public static function variation_reward_data( array $data, $parent, $variation ): array {
+		if ( self::rewards_visible() && self::reward_product_eligible( $variation ) ) {
+			$data['mdo_reward_base_cents'] = MDO_Club_Ledger::cents( wc_get_price_including_tax( $variation ) );
+		}
+		return $data;
+	}
+	public static function cart_reward_preview(): void {
+		if ( ! self::rewards_visible() || ! function_exists( 'WC' ) || ! WC()->cart ) { return; }
+		$eligible = 0;
+		foreach ( WC()->cart->get_cart() as $item ) {
+			if ( self::product_kind( (int) $item['product_id'] ) ) { return; }
+			$eligible += MDO_Club_Ledger::cents( (float) ( $item['line_total'] ?? 0 ) + (float) ( $item['line_tax'] ?? 0 ) );
+		}
+		$cents = self::preview_cents( $eligible );
+		if ( $cents <= 0 ) { return; }
+		?>
+		<tr class="mdo-reward-cart"><th colspan="2"><div class="mdo-reward-preview mdo-reward-preview--cart">
+			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong><?php echo self::reward_label( $cents ); ?> con este pedido</strong></div>
+			<small>Saldo estimado sobre los productos, sin envío. Compra con tu sesión iniciada.</small>
+			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">Conoce Club EMDO</a>
+		</div></th></tr>
+		<?php
+	}
+	public static function reward_preview_styles(): void {
+		if ( ! self::rewards_visible() ) { return; }
+		?>
+		<style id="mdo-reward-preview-css">
+		.mdo-reward-preview{display:flex;flex-direction:column;align-items:flex-start;gap:4px;background:#f0f5ed;border:1px solid #d7e5d1;border-radius:9px;padding:12px 14px;color:#28533a;font-size:14px;line-height:1.4;text-align:left}
+		.mdo-reward-preview--product{margin:12px 0 16px}.mdo-reward-heading{display:flex;align-items:center;gap:7px}.mdo-reward-heading strong{color:inherit;font-size:14px;font-weight:650}.mdo-reward-icon{flex:none;vertical-align:middle}.mdo-reward-preview small{font-size:12px;color:#42624b;font-weight:400}.mdo-reward-preview a{font-size:12px;color:#28533a;text-decoration:underline;text-underline-offset:2px}
+		.mdo-reward-preview--catalog{display:flex;align-items:center;justify-content:center;gap:4px;color:#28533a;font-size:12px;line-height:1.35;margin:4px 0 6px;text-align:center;white-space:normal}.mdo-reward-preview--catalog .mdo-reward-icon{width:14px;height:14px}.mdo-reward-preview--catalog span{min-width:0}.mdo-reward-preview .woocommerce-Price-amount,.mdo-reward-preview--catalog .woocommerce-Price-amount{color:inherit!important;font-size:inherit!important;white-space:nowrap}
+		.mdo-reward-cart th{padding:8px 0!important;border:0!important}.mdo-reward-preview--cart{margin:0;width:100%;box-sizing:border-box}.mdo-reward-preview--cart strong{font-size:13px}
+		@media(max-width:480px){.mdo-reward-preview--catalog{font-size:11px;gap:3px}.mdo-reward-preview--product{padding:10px 12px}}
+		</style>
+		<?php
+	}
+	public static function reward_preview_script(): void {
+		if ( ! self::rewards_visible() || ! is_product() ) { return; }
+		?>
+		<script id="mdo-reward-preview-js">
+		(function(){
+			function init(){
+				var box=document.querySelector('.summary .mdo-reward-preview--product')||document.querySelector('.mdo-reward-preview--product');
+				if(!box)return;
+				var label=box.querySelector('.mdo-reward-label'), original=label.innerHTML,
+					form=box.closest('.summary')?.querySelector('form.cart')||document.querySelector('form.cart');
+				if(!form)return;
+				var variable=box.dataset.mdoVariable==='1', initial=box.dataset.mdoBase, base=variable?null:(initial===''?null:Number(initial)), rate=Number(box.dataset.mdoRate);
+				var money=new Intl.NumberFormat('es-ES',{style:'currency',currency:box.dataset.mdoCurrency||'EUR'});
+				function render(){
+					if(base===null||!Number.isFinite(base)){label.innerHTML=original;return;}
+					var input=form.querySelector('input.qty'), qty=input?Number(input.value):1;
+					if(!Number.isFinite(qty)||qty<=0){label.innerHTML=original;return;}
+					var cents=Math.round(Math.round(base*qty)*rate/100);
+					if(cents<=0){label.innerHTML=original;return;}
+					label.textContent='Acumula '+money.format(cents/100)+' en tu monedero';
+				}
+				function selected(){
+					if(!variable||!window.jQuery)return;
+					var id=Number(form.querySelector('input.variation_id')?.value||0), list=window.jQuery(form).data('product_variations');
+					if(id&&Array.isArray(list)){var item=list.find(function(v){return Number(v.variation_id)===id;});if(item&&typeof item.mdo_reward_base_cents==='number')base=item.mdo_reward_base_cents;}
+				}
+				if(window.jQuery){
+					window.jQuery(form).on('found_variation.mdoReward',function(e,v){base=typeof v.mdo_reward_base_cents==='number'?v.mdo_reward_base_cents:null;render();})
+						.on('reset_data.mdoReward hide_variation.mdoReward',function(){base=null;render();});
+				}
+				form.addEventListener('input',render);form.addEventListener('change',render);
+				selected();render();
+			}
+			if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+		})();
+		</script>
+		<?php
+	}
+
 	public static function endpoint(): void {
 		add_rewrite_endpoint( 'monedero', EP_ROOT | EP_PAGES );
 	}
@@ -262,6 +409,15 @@ final class MDO_Club {
 		ob_start(); self::styles(); ?>
 		<div class="mdo-club"><div class="mdo-club-hero"><span>EL MERCADO DE ORIGEN</span><h2>Club EMDO</h2><p>Comprar bien también tiene recompensa.</p></div>
 			<section class="mdo-club-card"><h3><?php echo self::enabled( 'rewards' ) ? 'Recupera ' . esc_html( (string) self::percent() ) . ' % en tus compras' : 'Tus compras tendrán recompensa'; ?></h3><p><?php echo self::enabled( 'rewards' ) ? 'Una vez completado tu pedido, recibes saldo en tu monedero para gastar en futuras compras válidas.' : 'Estamos preparando las ventajas de Club EMDO.'; ?></p>
+			<?php if ( self::rewards_visible() ) : ?>
+				<div class="mdo-reward-preview">
+					<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong>Cada compra tiene su recompensa</strong></div>
+					<p>Acumula <?php echo esc_html( wc_format_localized_decimal( self::percent() ) ); ?> % del importe de los productos que compres y utiliza el saldo desde tu siguiente compra, sin importe mínimo para canjearlo.</p>
+					<p>Compra a un productor y aprovecha tu saldo en otro. El monedero es común a El Mercado de Origen.</p>
+					<p><strong>Cómo funciona:</strong> crea tu cuenta o inicia sesión antes de realizar el pedido. Calculamos la recompensa sobre los productos con IVA, después de descuentos, sin incluir gastos de envío ni otros cargos. No generan recompensa las recargas ni las tarjetas regalo. El saldo se abona cuando se confirma el pago y puede utilizarse en futuras compras válidas.</p>
+					<a href="<?php echo esc_url( wc_get_account_endpoint_url( 'monedero' ) ); ?>">Ver mi monedero</a>
+				</div>
+			<?php endif; ?>
 			<p>También puedes guardar saldo y canjear varias tarjetas regalo en tu monedero.</p>
 			<a class="button" href="<?php echo esc_url( wc_get_page_permalink( 'myaccount' ) ); ?>">Ir a Mi cuenta</a>
 			<a class="button" href="<?php echo esc_url( get_permalink( (int) get_option( 'mdo_club_gift_page' ) ) ); ?>">Tarjetas regalo</a></section></div>
