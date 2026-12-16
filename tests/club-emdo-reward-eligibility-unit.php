@@ -128,4 +128,20 @@ MDO_Club::award_reward(108);
 check(0 === credit_for(108), 'Prepaid gift cards are excluded');
 
 $current_user = 0;
+
+// Public storefront estimates must use exactly the same current reward rate.
+check(!MDO_Club::rewards_visible(), 'Do not advertise rewards when wallet checkout is off');
+$options['mdo_club_checkout_enabled'] = 'yes';
+check(MDO_Club::rewards_visible(), 'Show rewards when earning and redemption are active');
+check(250 === MDO_Club::preview_cents(4990), '49.90 EUR at 5% estimates 2.50 EUR');
+check(550 === MDO_Club::preview_cents(11000), 'Preview matches actual reward on tax-inclusive eligible items');
+$options['mdo_club_reward_percent'] = '2';
+check(100 === MDO_Club::preview_cents(4990), 'Changes in configured rate are reflected automatically');
+$options['mdo_club_reward_percent'] = '0';
+check(!MDO_Club::rewards_visible(), 'Zero rate suppresses promotional UI');
+$options['mdo_club_reward_percent'] = '5';
+$options['mdo_club_rewards_enabled'] = 'no';
+check(!MDO_Club::rewards_visible(), 'Disabled reward switch suppresses promotional UI');
+check(2 === count(MDO_Club_Ledger::$credits), 'Preview never adds new ledger entries');
+
 echo "Club EMDO cashback authenticated checkout and shipping exclusions: OK\n";
