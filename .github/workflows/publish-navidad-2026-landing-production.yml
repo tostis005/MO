@@ -43,6 +43,38 @@ jobs:
           php -l elmercadodeorigen-child/templates/navidad-2026-landing.php
           php -l .github/scripts/navidad-2026-mu-loader.php
           php -l elmercadodeorigen-child/inc/navidad-2026-promo.php
+          node --check .github/scripts/navidad-2026-sitewide-check.js
+          php <<'PHP'
+          <?php
+          define('ABSPATH', __DIR__);
+          function add_action(...$args) {}
+          function add_filter(...$args) {}
+          function get_option($key) { return 0; }
+          function home_url($path) { return 'https://www.elmercadodeorigen.com' . $path; }
+          function esc_url($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function esc_attr($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function esc_html($value) { return htmlspecialchars($value, ENT_QUOTES); }
+          function wc_format_localized_decimal($value) { return str_replace('.', ',', (string) $value); }
+          class MDO_Club {
+            public static bool $active = true;
+            public static function rewards_visible() { return self::$active; }
+            public static function percent() { return 2.5; }
+          }
+          require 'elmercadodeorigen-child/inc/navidad-2026-promo.php';
+          foreach (['home','shop'] as $surface) {
+            $html = emdo_navidad_promo_markup_2026($surface);
+            if (!str_contains($html, 'data-emdo-club-promo="1"') || !str_contains($html, '/club/') || !str_contains($html, '2,5 %') || str_contains($html, 'cestas-navidad')) throw new RuntimeException('Invalid Club banner: '.$surface);
+          }
+          MDO_Club::$active = false;
+          if (str_contains(emdo_navidad_promo_markup_2026('home'), '2,5 %')) throw new RuntimeException('Disabled rewards advertised');
+          foreach (['post','journal','related'] as $surface) {
+            if (!str_contains(emdo_navidad_promo_markup_2026($surface), '/cestas-navidad-empresas-2026/') || str_contains(emdo_navidad_promo_markup_2026($surface), 'data-emdo-club-promo')) throw new RuntimeException('Christmas scope changed: '.$surface);
+          }
+          $shop = '<main><header class="emo-shop-title-block"><h1>Tienda</h1></header></main>';
+          $first = emdo_navidad_shop_first_paint_20261013($shop);
+          if (!str_contains($first, '<header class="emo-shop-title-block"><aside') || emdo_navidad_shop_first_paint_20261013($first) !== $first) throw new RuntimeException('Shop banner placement or duplicate');
+          echo "CLUB_STOREFRONT_BANNER_OK\n";
+          PHP
           sh -n .github/scripts/navidad-2026-production-install.sh
           test -s elmercadodeorigen-child/assets/css/navidad-2026.css
           test -s elmercadodeorigen-child/assets/css/navidad-2026-promo.css
@@ -80,19 +112,19 @@ jobs:
               -A 'Mozilla/5.0 (compatible; EMDO Navidad Cache QA)' \
               -D /tmp/emdo-home-cache-headers.txt -o /tmp/emdo-home-cache-body.html \
               -w '%{http_code}' "$url" || true)"
-            if [ "$status" = '200' ] && grep -Fq 'data-emdo-navidad-promo="2026"' /tmp/emdo-home-cache-body.html; then
+            if [ "$status" = '200' ] && grep -Fq 'data-emdo-club-promo="1"' /tmp/emdo-home-cache-body.html; then
               break
             fi
             sleep 7
           done
           echo "HOME_NO_QUERY_HTTP=$status"
-          banner_count="$(grep -oF 'data-emdo-navidad-promo="2026"' /tmp/emdo-home-cache-body.html | wc -l)"
-          echo "HOME_NAVIDAD_BANNER_COUNT=$banner_count"
+          banner_count="$(grep -oF 'data-emdo-club-promo="1"' /tmp/emdo-home-cache-body.html | wc -l)"
+          echo "HOME_CLUB_BANNER_COUNT=$banner_count"
           # Deben existir la franja real + el respaldo template, no solo el template oculto.
           test "$banner_count" -ge 2
           grep -Ei '^(x-el-mercado-cache|x-rocket|x-cache|cf-cache-status|age|cache-control):' /tmp/emdo-home-cache-headers.txt || true
           test "$status" = '200'
-          grep -Fq 'data-emdo-navidad-promo="2026"' /tmp/emdo-home-cache-body.html
+          grep -Fq 'data-emdo-club-promo="1"' /tmp/emdo-home-cache-body.html
 
           # Segunda visita identica: confirma que la URL canonica sigue incluyendo el banner.
           warm="$(curl -LsS --retry 2 --connect-timeout 12 --max-time 60 \
@@ -102,11 +134,11 @@ jobs:
           echo "HOME_REWARM_HTTP=$warm"
           grep -Ei '^(x-el-mercado-cache|x-rocket|x-cache|cf-cache-status|age|cache-control):' /tmp/emdo-home-cache-warm-headers.txt || true
           test "$warm" = '200'
-          grep -Fq 'data-emdo-navidad-promo="2026"' /tmp/emdo-home-cache-warm-body.html
-          warm_count="$(grep -oF 'data-emdo-navidad-promo="2026"' /tmp/emdo-home-cache-warm-body.html | wc -l)"
+          grep -Fq 'data-emdo-club-promo="1"' /tmp/emdo-home-cache-warm-body.html
+          warm_count="$(grep -oF 'data-emdo-club-promo="1"' /tmp/emdo-home-cache-warm-body.html | wc -l)"
           echo "HOME_REWARM_BANNER_COUNT=$warm_count"
           test "$warm_count" -ge 2
-          echo 'HOME_CACHE_REGENERATED_WITH_NAVIDAD_BANNER_OK'
+          echo 'HOME_CACHE_REGENERATED_WITH_CLUB_BANNER_OK'
 
       - name: Verificar respuesta HTTP y formulario de la landing
         shell: bash
@@ -172,7 +204,7 @@ jobs:
           test -n "$CHROME_PATH"
           node .github/scripts/navidad-2026-layout-check.js
 
-      - name: Verificar banners en portada tienda y artículos con navegador
+      - name: Verificar Club EMDO en portada y tienda y conservar banners de artículos
         shell: bash
         run: |
           set -euo pipefail

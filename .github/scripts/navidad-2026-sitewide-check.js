@@ -38,6 +38,10 @@ const pages = [
          const shopFirstRect=shopFirstProduct?.getBoundingClientRect();
          return {
            banners:els.length,
+           clubBanners:document.querySelectorAll('[data-emdo-club-promo="1"]').length,
+           secondaryClub:document.querySelectorAll('.mdo-reward-preview--home').length,
+           christmasBanner:els.some(el=>/cestas de navidad|solicitar presupuesto|pedir presupuesto/i.test(el.innerText)),
+           clubTarget:b?.querySelector('a')?.pathname,
            href:target?.getAttribute('href'),
            label:target?.innerText.trim(),
            rect:r?{left:r.left,right:r.right,top:r.top,height:r.height}:null,
@@ -53,8 +57,14 @@ const pages = [
        });
        const issues=[];
        if(v.banners!==item.desired)issues.push('Esperados '+item.desired+' banners; hay '+v.banners);
-       if(v.banners&&(!v.href||!v.href.includes('/cestas-navidad-empresas-2026/')))issues.push('CTA sin destino landing');
-       if(v.banners&&(!v.label||!/(presupuesto)/i.test(v.label)))issues.push('CTA incorrecta');
+       if(['home','shop'].includes(item.surface)){
+         if(v.clubBanners!==1||v.christmasBanner||v.secondaryClub)issues.push('Club EMDO ausente, duplicado o franja navideña visible');
+         if(!v.clubTarget||!v.clubTarget.includes('/club/')||!v.label||!/monedero/i.test(v.label))issues.push('CTA del monedero incorrecta');
+       } else {
+         if(v.clubBanners)issues.push('Club EMDO fuera de home/tienda');
+         if(v.banners&&(!v.href||!v.href.includes('/cestas-navidad-empresas-2026/')))issues.push('CTA sin destino landing');
+         if(v.banners&&(!v.label||!/(presupuesto)/i.test(v.label)))issues.push('CTA incorrecta');
+       }
        if(v.docWidth>width+5)issues.push('Desbordamiento horizontal');
        if(v.rect&&(v.rect.left<-5||v.rect.right>width+5))issues.push('Banner supera viewport');
        if(item.surface==='shop'&&v.banners&&v.h1&&!v.shopBeforeHeading)issues.push('Banner no esta antes del primer encabezado visible de tienda');
