@@ -168,3 +168,7 @@
  .emdo-navidad-promo--related .emdo-navidad-promo__inner { width:100%;padding:17px 16px; }
 }
 @media(prefers-reduced-motion:reduce){ .emdo-navidad-promo *{transition:none!important;} }
+
+/* Club EMDO: keep the proven banner geometry with a compact wallet icon. */
+.emdo-club-storefront-promo .emdo-navidad-promo__title{display:flex;align-items:center;gap:9px}
+.emdo-club-storefront-promo .emdo-navidad-promo__title svg{flex:0 0 25px;width:25px;height:25px}
