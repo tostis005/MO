@@ -102,8 +102,8 @@ final class MDO_Club {
 		?>
 		<aside class="mdo-reward-preview mdo-reward-preview--product" data-mdo-base="<?php echo esc_attr( null === $base ? '' : (string) $base ); ?>" data-mdo-variable="<?php echo $variable ? '1' : '0'; ?>" data-mdo-rate="<?php echo esc_attr( (string) self::percent() ); ?>" data-mdo-currency="<?php echo esc_attr( get_woocommerce_currency() ); ?>">
 			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong class="mdo-reward-label" aria-live="polite"><?php echo self::reward_label( $cents ); ?></strong></div>
-			<small>Guarda ese saldo para tu próxima compra. No hay importe mínimo para utilizarlo.</small>
-			<small><?php echo $variable && null === $base ? 'Elige tus opciones para ver cuánto acumularás. ' : ''; ?>Compra con tu sesión iniciada. Importe estimado.</small>
+			<small>Podrás utilizarlo en tu próxima compra, sin importe mínimo.</small>
+			<small><?php if ( $variable && null === $base ) : ?><span class="mdo-reward-choice">Elige tus opciones para ver cuánto acumularás. </span><?php endif; ?>Compra con tu sesión iniciada. Importe estimado.</small>
 			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">¿Cómo funciona el monedero?</a>
 		</aside>
 		<?php
@@ -185,6 +185,7 @@ final class MDO_Club {
 				var variable=box.dataset.mdoVariable==='1', initial=box.dataset.mdoBase, base=initial===''?null:Number(initial), rate=Number(box.dataset.mdoRate);
 				var money=new Intl.NumberFormat('es-ES',{style:'currency',currency:box.dataset.mdoCurrency||'EUR'});
 				function render(){
+					var choice=box.querySelector('.mdo-reward-choice');if(choice)choice.hidden=base!==null;
 					if(base===null||!Number.isFinite(base)){label.innerHTML=original;return;}
 					var input=form.querySelector('input.qty'), qty=input?Number(input.value):1;
 					if(!Number.isFinite(qty)||qty<=0){label.innerHTML=original;return;}
