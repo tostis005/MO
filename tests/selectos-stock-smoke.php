@@ -34,3 +34,17 @@ foreach($cases as [$name,$html,$json,$expected]) {
  echo "PASS $name\n";
 }
 echo "SELECTOS_STOCK_TESTS_OK ".count($cases)."\n";
+
+require __DIR__ . '/../mdo-supplier-sync/includes/class-mdo-scheduler.php';
+$partition = new ReflectionMethod(MDO_Scheduler::class, 'partition_selectos_exclusions');
+$partition->setAccessible(true);
+$garbanzo='https://tienda.selectosdecastilla.com/productos/garbanzo-fuentesauco-igp-399.html';
+$queso='https://tienda.selectosdecastilla.com/productos/cuna-de-queso-curado-campos-goticos-250gr-400.html';
+$products=[$url=>$url,$garbanzo=>$garbanzo,$queso=>$queso];
+$excluded=[$queso=>$queso];
+$stored=[$garbanzo,$queso,$garbanzo,'https://tienda.selectosdecastilla.com/absent-1.html'];
+$moved=$partition->invokeArgs(null,[&$products,&$excluded,$stored]);
+if($products!==[$url=>$url]||count($excluded)!==2||count($moved)!==2||!isset($excluded[$garbanzo],$excluded[$queso])){
+ fwrite(STDERR,"FAIL Selectos stored exclusions partition\n");exit(1);
+}
+echo "PASS Selectos stored exclusions skipped without duplicate catalog counts\n";

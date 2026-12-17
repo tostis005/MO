@@ -118,6 +118,20 @@ final class MDO_Scheduler {
 				}
 			}
 
+			// Selectos rows deliberately excluded in EMDO must not be scraped:
+			// their unavailable or incomplete purchase forms are irrelevant.
+			if ( 'selectos-de-castilla' === (string) $supplier['connector'] ) {
+				$source_table = MDO_Database::table( 'source_products' );
+				$stored_exclusions = $wpdb->get_col( $wpdb->prepare(
+					"SELECT source_url FROM {$source_table} WHERE supplier_id=%d AND status='excluded'",
+					$supplier_id
+				) );
+				$moved = self::partition_selectos_exclusions( $products_by_url, $excluded_by_url, (array) $stored_exclusions );
+				foreach ( $moved as $url ) {
+					$wpdb->update( $source_table, array( 'last_seen_at' => current_time( 'mysql' ), 'last_error' => null ), array( 'supplier_id' => $supplier_id, 'source_url' => $url, 'status' => 'excluded' ) );
+				}
+			}
+
 			$products = array_values( $products_by_url );
 			$excluded = array_values( $excluded_by_url );
 			$total    = count( $products ) + count( $excluded );
@@ -134,7 +148,7 @@ final class MDO_Scheduler {
 			);
 
 			foreach ( $excluded as $url ) {
-				self::log_event( $run_id, $supplier_id, 'product_excluded', 'info', 'Excluido por regla URL: ' . $url, array( 'url' => $url ) );
+				self::log_event( $run_id, $supplier_id, 'product_excluded', 'info', 'Excluido por configuración del catálogo: ' . $url, array( 'url' => $url ) );
 			}
 
 			if ( ! $products ) {
@@ -161,6 +175,21 @@ final class MDO_Scheduler {
 			self::log_event( $run_id, $supplier_id, 'catalog_error', 'error', $error->getMessage() );
 			self::finish_run( $run_id, 'error', 'No se pudo analizar el catálogo: ' . $error->getMessage(), 1 );
 		}
+	}
+
+	/** Move only exact, already-excluded source URLs; keep all other products. */
+	private static function partition_selectos_exclusions( array &$products, array &$excluded, array $stored ): array {
+		$moved = array();
+		foreach ( $stored as $url ) {
+			$url = (string) $url;
+			if ( ! isset( $products[ $url ] ) ) {
+				continue;
+			}
+			unset( $products[ $url ] );
+			$excluded[ $url ] = $url;
+			$moved[ $url ] = $url;
+		}
+		return array_values( $moved );
 	}
 
 	public static function process_product( int $supplier_id, int $run_id, string $url, string $trigger_type = 'scheduled' ): void {
