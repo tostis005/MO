@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/selectos-stock-recheck-20261217.yml'
       - '.github/scripts/selectos-stock-recheck-20261217.php'
+      - 'mdo-supplier-sync/connectors/class-mdo-connector-iberico-family.php'
   workflow_dispatch:
 permissions:
   contents: read

@@ -601,7 +601,7 @@ final class MDO_Connector_Iberico_Family {
 		// Some themes render the unique main badge next to the purchase form.
 		if ( ! $badges || ! $badges->length ) {
 			$badges = $xpath->query( "//*[@id='product-availability' and not(ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' product-miniature ')])]" );
-			if ( $badges && 1 !== $badges->length ) {
+			if ( $badges && $badges->length > 1 ) {
 				return 'unknown';
 			}
 		}
