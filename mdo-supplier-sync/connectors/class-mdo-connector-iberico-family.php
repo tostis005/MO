@@ -48,6 +48,24 @@ final class MDO_Connector_Iberico_Family {
 		$xpath  = self::xpath( $html );
 		$json   = self::product_json_ld( $xpath );
 
+		$stock       = 'selectos-de-castilla' === $config['key'] ? self::selectos_stock_status( $xpath, $json, $url ) : self::stock_status( $xpath, $json );
+		if ( 'selectos-de-castilla' === $config['key'] && 'instock' !== $stock ) {
+			// A negative or unclear response is never allowed to overwrite stock without confirmation.
+			try {
+				$retry_html = self::fetch_html( $url, true );
+			} catch ( Throwable $error ) {
+				throw new RuntimeException( 'No se pudo confirmar el stock de Selectos: se conserva el último estado registrado.', 0, $error );
+			}
+			$retry_xpath = self::xpath( $retry_html );
+			$retry = self::selectos_stock_status( $retry_xpath, self::product_json_ld( $retry_xpath ), $url );
+			if ( 'unknown' === $retry || ( 'unknown' !== $stock && $stock !== $retry ) || ( 'unknown' === $stock && 'outofstock' === $retry ) ) {
+				throw new RuntimeException( 'Stock de Selectos sin confirmar: se conserva el último estado registrado.' );
+			}
+			$stock = $retry;
+			$xpath = $retry_xpath;
+			$json = self::product_json_ld( $xpath );
+		}
+
 		if ( ! $json && ! self::has_product_markers( $xpath ) ) {
 			throw new RuntimeException( 'La URL no parece ser una ficha de producto.' );
 		}
@@ -72,7 +90,6 @@ final class MDO_Connector_Iberico_Family {
 
 		$description = self::description( $xpath, $json, $config );
 		$images      = self::images( $xpath, $json, $url );
-		$stock       = self::stock_status( $xpath, $json );
 		$product_id  = self::first_non_empty(
 			isset( $json['sku'] ) ? sanitize_text_field( (string) $json['sku'] ) : '',
 			isset( $json['productID'] ) ? sanitize_text_field( (string) $json['productID'] ) : '',
@@ -554,6 +571,90 @@ final class MDO_Connector_Iberico_Family {
 		$images[ $url ] = $url;
 	}
 
+
+	/**
+	 * PrestaShop: only the main product's purchase form and availability badge
+	 * are authoritative. Cross-sells, footer text and product price alone
+	 * must never decide inventory.
+	 */
+	private static function selectos_stock_status( DOMXPath $xpath, array $json, string $url ): string {
+		if ( ! preg_match( '~-(\d+)\.html$~i', (string) wp_parse_url( $url, PHP_URL_PATH ), $match ) ) {
+			return 'unknown';
+		}
+		$id = $match[1];
+		$forms = $xpath->query( "//form[@id='add-to-cart-or-refresh'][.//input[@name='id_product' and @value='" . $id . "']]" );
+		if ( ! $forms || 1 !== $forms->length ) {
+			return 'unknown';
+		}
+		$form = $forms->item( 0 );
+		$buttons = $xpath->query( ".//button[@data-button-action='add-to-cart' or contains(concat(' ', normalize-space(@class), ' '), ' add-to-cart ')]", $form );
+		$enabled = false;
+		$disabled = false;
+		foreach ( $buttons ?: array() as $button ) {
+			if ( $button->hasAttribute( 'disabled' ) || 'true' === strtolower( $button->getAttribute( 'aria-disabled' ) ) || preg_match( '/(?:^|\s)disabled(?:\s|$)/i', $button->getAttribute( 'class' ) ) ) {
+				$disabled = true;
+			} else {
+				$enabled = true;
+			}
+		}
+		$badges = $xpath->query( ".//*[@id='product-availability' or contains(concat(' ', normalize-space(@class), ' '), ' product-availability ')]", $form );
+		// Some themes render the unique main badge next to the purchase form.
+		if ( ! $badges || ! $badges->length ) {
+			$badges = $xpath->query( "//*[@id='product-availability' and not(ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' product-miniature ')])]" );
+			if ( $badges && 1 !== $badges->length ) {
+				return 'unknown';
+			}
+		}
+		$positive = false;
+		$negative = false;
+		foreach ( $badges ?: array() as $badge ) {
+			$text = trim( preg_replace( '/\s+/u', ' ', (string) $badge->textContent ) );
+			$classes = $badge->getAttribute( 'class' );
+			foreach ( $xpath->query( './/*[@class]', $badge ) ?: array() as $child ) {
+				$classes .= ' ' . $child->getAttribute( 'class' );
+			}
+			$negative = $negative || (bool) preg_match( '/\b(?:agotad[oa]s?|sin stock|fuera de stock|no disponible|no hay suficientes|out of stock|sold out)\b/iu', $text ) || (bool) preg_match( '/(?:^|\s)product-unavailable(?:\s|$)/i', $classes );
+			$positive = $positive || (bool) preg_match( '/\b(?:en stock|in stock|últimas unidades|last items)\b/iu', $text ) || (bool) preg_match( '/(?:^|\s)product-(?:available|last-items)(?:\s|$)/i', $classes );
+		}
+		if ( $positive && $negative ) {
+			return 'unknown';
+		}
+		if ( $negative ) {
+			return $enabled ? 'unknown' : 'outofstock';
+		}
+		if ( $positive ) {
+			return $enabled && ! $disabled ? 'instock' : 'unknown';
+		}
+		// Without a badge, accept structured stock only from an offer explicitly
+		// tied to this URL and consistent with the purchase button.
+		$offers = $json['offers'] ?? array();
+		$offers = isset( $offers[0] ) ? $offers : array( $offers );
+		$states = array();
+		foreach ( $offers as $offer ) {
+			if ( ! is_array( $offer ) ) {
+				continue;
+			}
+			$offer_url = (string) ( $offer['url'] ?? $json['url'] ?? '' );
+			if ( '' === $offer_url || self::canonical_url( self::absolute_url( $offer_url, $url ) ) !== self::canonical_url( $url ) ) {
+				continue;
+			}
+			$availability = strtolower( basename( (string) ( $offer['availability'] ?? '' ) ) );
+			if ( in_array( $availability, array( 'instock', 'outofstock', 'soldout' ), true ) ) {
+				$states[] = 'instock' === $availability ? 'instock' : 'outofstock';
+			}
+		}
+		$states = array_values( array_unique( $states ) );
+		if ( 1 === count( $states ) ) {
+			if ( 'instock' === $states[0] && $enabled && ! $disabled ) {
+				return 'instock';
+			}
+			if ( 'outofstock' === $states[0] && ! $enabled && $disabled ) {
+				return 'outofstock';
+			}
+		}
+		return 'unknown';
+	}
+
 	private static function stock_status( DOMXPath $xpath, array $json ): string {
 		$offers = $json['offers'] ?? array();
 		if ( isset( $offers[0] ) && is_array( $offers[0] ) ) {
@@ -647,14 +748,14 @@ final class MDO_Connector_Iberico_Family {
 		return array();
 	}
 
-	private static function fetch_html( string $url ): string {
+	private static function fetch_html( string $url, bool $fresh = false ): string {
 		$response = wp_remote_get(
 			$url,
 			array(
 				'timeout'     => 20,
 				'redirection' => 5,
 				'user-agent'   => 'EMDO Catalog Sync/' . MDO_SUPPLIER_SYNC_VERSION . ' (+https://www.elmercadodeorigen.com/)',
-				'headers'      => array( 'Accept' => 'text/html,application/xhtml+xml' ),
+				'headers'      => array_merge( array( 'Accept' => 'text/html,application/xhtml+xml' ), $fresh ? array( 'Cache-Control' => 'no-cache, no-store', 'Pragma' => 'no-cache' ) : array() ),
 			)
 		);
 		if ( is_wp_error( $response ) ) {
