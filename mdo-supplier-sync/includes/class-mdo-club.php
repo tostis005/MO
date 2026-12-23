@@ -202,6 +202,8 @@ final class MDO_Club {
 		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart :is(.mdo-reward-heading,.mdo-reward-order-heading,.mdo-reward-order-label,.mdo-reward-order-amount,.mdo-reward-order-copy,.mdo-reward-order-note,a,.woocommerce-Price-amount,bdi,.woocommerce-Price-currencySymbol){
 			color:#244634!important;-webkit-text-fill-color:#244634!important;text-transform:none!important;letter-spacing:normal!important;text-align:left!important;opacity:1!important;
 		}
+		/* The checkout theme's :is(#payment ...) rules have two-ID specificity even outside payment. */
+		html body.woocommerce-checkout #order_review#order_review .shop_table .mdo-reward-preview--cart :is(.mdo-reward-order-amount,.woocommerce-Price-amount,bdi,.woocommerce-Price-currencySymbol){color:#244634!important;-webkit-text-fill-color:#244634!important}
 		.mdo-reward-preview--cart .mdo-reward-heading{align-items:flex-start!important;gap:9px}
 		.mdo-reward-preview--cart .mdo-reward-icon{width:20px;height:20px;margin-top:1px}
 		.mdo-reward-preview--cart .mdo-reward-order-heading{min-width:0}
