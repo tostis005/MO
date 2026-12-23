@@ -17,6 +17,11 @@ function get_current_user_id(): int { global $current_user; return $current_user
 function is_user_logged_in(): bool { return get_current_user_id() > 0; }
 function get_user_by($field, $value) { global $users; return $field === 'id' && isset($users[(int) $value]) ? (object) array('ID' => (int) $value) : false; }
 function wc_get_order($id) { global $orders; return $orders[$id] ?? false; }
+function WC() { global $preview_wc; return $preview_wc; }
+function home_url($path) { return 'https://example.test' . $path; }
+function esc_url($url) { return htmlspecialchars($url, ENT_QUOTES, 'UTF-8'); }
+function wp_kses_post($html) { return $html; }
+function wc_price($amount) { return '<span class="woocommerce-Price-amount amount"><bdi>' . number_format((float) $amount, 2, ',', '.') . '&nbsp;<span class="woocommerce-Price-currencySymbol">€</span></bdi></span>'; }
 class WC_Order {
     private array $meta = array();
     public int $saves = 0;
@@ -49,6 +54,7 @@ class RewardItem {
 class MDO_Club_Ledger {
     public static array $credits = array();
     public static function cents($amount): int { return (int) round((float) $amount * 100); }
+    public static function money(int $cents): string { return number_format($cents / 100, 2, '.', ''); }
     public static function change(int $user, int $amount, string $event, string $kind, int $order): bool {
         if (isset(self::$credits[$event])) { return true; }
         self::$credits[$event] = compact('user', 'amount', 'kind', 'order');
@@ -152,4 +158,46 @@ check(str_contains($source, 'mdo_reward_base_cents') && str_contains($source, 'f
 check(str_contains($source, 'Preguntas frecuentes') && str_contains($source, 'Un monedero para todos nuestros productores'), 'Club landing explains program and shared balance');
 check(str_contains($source, 'self::preview_cents( 10000 )'), 'Example follows live rate');
 
-echo "Club EMDO cashback authenticated checkout and shipping exclusions: OK\n";
+/** Verify the same exact estimate and access requirements in cart and checkout. */
+$options['mdo_club_rewards_enabled'] = 'yes';
+$options['mdo_club_checkout_enabled'] = 'yes';
+$options['mdo_club_reward_percent'] = '1';
+$options['mdo_club_product_gift'] = 902;
+$options['mdo_club_product_wallet'] = 903;
+$preview_wc = (object) array('cart' => new class {
+    public array $items = array();
+    public function get_cart(): array { return $this->items; }
+});
+$preview_wc->cart->items = array(
+    array('product_id' => 101, 'line_total' => 683.63, 'line_tax' => 68.37),
+);
+function render_order_reward(bool $checkout): string {
+    ob_start();
+    if ($checkout) { MDO_Club::checkout_reward_preview(); }
+    else { MDO_Club::cart_reward_preview(); }
+    return ob_get_clean();
+}
+$current_user = 0;
+$cart_preview = render_order_reward(false);
+$checkout_preview = render_order_reward(true);
+check(str_contains($cart_preview, 'mdo-reward-preview--cart') && !str_contains($cart_preview, '<tr'), 'Cart reward is independent of responsive table cells');
+check(str_contains($checkout_preview, '<tr class="mdo-reward-cart"><td colspan="2">') && str_contains($checkout_preview, '</td></tr>'), 'Checkout reward correctly spans both columns');
+foreach (array($cart_preview, $checkout_preview) as $preview) {
+    check(str_contains($preview, '7,52&nbsp;') && str_contains($preview, 'sin gastos de envío'), 'Exact tax-inclusive 1% estimate and shipping exclusion');
+    check(str_contains($preview, 'Recuerda iniciar sesión'), 'Guests receive explicit login reminder');
+}
+$current_user = 42;
+check(!str_contains(render_order_reward(true), 'Recuerda iniciar sesión'), 'Logged-in customers do not see irrelevant login reminder');
+$preview_wc->cart->items[0]['line_total'] = 100;
+$preview_wc->cart->items[0]['line_tax'] = 10;
+check(str_contains(render_order_reward(true), '1,10&nbsp;'), 'Checkout preview recomputes when line totals change');
+$preview_wc->cart->items[0]['product_id'] = 902;
+check('' === render_order_reward(false) && '' === render_order_reward(true), 'Gift cards remain ineligible in both views');
+$preview_wc->cart->items = array();
+check('' === render_order_reward(false) && '' === render_order_reward(true), 'No zero-value reward block');
+check(str_contains($source, "woocommerce_proceed_to_checkout', array( __CLASS__, 'cart_reward_preview' ), 5"), 'Cart placement before checkout button');
+check(str_contains($source, "woocommerce_review_order_before_order_total', array( __CLASS__, 'checkout_reward_preview' )"), 'Checkout placement in AJAX-refreshed review table');
+check(!str_contains($source, "woocommerce_cart_totals_after_order_total', array( __CLASS__, 'cart_reward_preview' )"), 'Remove obsolete cart table hook');
+check(2 === count(MDO_Club_Ledger::$credits), 'Rendering both previews must not mutate ledger');
+
+echo "Club EMDO cashback authenticated checkout, shipping exclusions and order preview: OK\n";

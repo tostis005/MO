@@ -24,7 +24,8 @@ final class MDO_Club {
 		add_action( 'woocommerce_single_product_summary', array( __CLASS__, 'product_reward_preview' ), 12 );
 		add_action( 'woocommerce_after_shop_loop_item_title', array( __CLASS__, 'catalog_reward_preview' ), 12 );
 		add_filter( 'woocommerce_available_variation', array( __CLASS__, 'variation_reward_data' ), 10, 3 );
-		add_action( 'woocommerce_cart_totals_after_order_total', array( __CLASS__, 'cart_reward_preview' ) );
+		add_action( 'woocommerce_proceed_to_checkout', array( __CLASS__, 'cart_reward_preview' ), 5 );
+		add_action( 'woocommerce_review_order_before_order_total', array( __CLASS__, 'checkout_reward_preview' ) );
 		add_filter( 'the_content', array( __CLASS__, 'home_reward_preview' ), 999 );
 		add_action( 'wp_head', array( __CLASS__, 'reward_preview_styles' ) );
 		add_action( 'wp_footer', array( __CLASS__, 'reward_preview_script' ), 99 );
@@ -130,7 +131,17 @@ final class MDO_Club {
 		}
 		return $data;
 	}
+	/** Keep the cart promotion outside the responsive WooCommerce totals table. */
 	public static function cart_reward_preview(): void {
+		self::order_reward_preview( false );
+	}
+
+	/** The checkout table is refreshed by WooCommerce when totals change. */
+	public static function checkout_reward_preview(): void {
+		self::order_reward_preview( true );
+	}
+
+	private static function order_reward_preview( bool $checkout ): void {
 		if ( ! self::rewards_visible() || ! function_exists( 'WC' ) || ! WC()->cart ) { return; }
 		$eligible = 0;
 		foreach ( WC()->cart->get_cart() as $item ) {
@@ -140,11 +151,20 @@ final class MDO_Club {
 		$cents = self::preview_cents( $eligible );
 		if ( $cents <= 0 ) { return; }
 		?>
-		<tr class="mdo-reward-cart"><th colspan="2"><div class="mdo-reward-preview mdo-reward-preview--cart">
-			<div class="mdo-reward-heading"><?php echo self::reward_icon(); ?><strong>Con este pedido acumularás <?php echo wp_kses_post( self::funds_html( $cents ) ); ?></strong></div>
-			<small>Añadiremos el saldo a tu monedero cuando confirmemos el pago. Recuerda comprar con tu sesión iniciada. Importe estimado, sin gastos de envío.</small>
-			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">Conoce Club EMDO</a>
-		</div></th></tr>
+		<?php if ( $checkout ) : ?><tr class="mdo-reward-cart"><td colspan="2"><?php endif; ?>
+		<aside class="mdo-reward-preview mdo-reward-preview--cart" aria-label="Recompensa Club EMDO">
+			<div class="mdo-reward-heading">
+				<?php echo self::reward_icon(); ?>
+				<div class="mdo-reward-order-heading">
+					<span class="mdo-reward-order-label">Con este pedido acumularás</span>
+					<strong class="mdo-reward-order-amount"><?php echo wp_kses_post( self::funds_html( $cents ) ); ?></strong>
+				</div>
+			</div>
+			<p class="mdo-reward-order-copy">Tendrás este saldo en tu monedero para próximas compras cuando confirmemos el pago.<?php if ( ! is_user_logged_in() ) : ?> Recuerda iniciar sesión antes de finalizar tu pedido para acumularlo.<?php endif; ?></p>
+			<p class="mdo-reward-order-note">Importe estimado, sin gastos de envío.</p>
+			<a href="<?php echo esc_url( self::reward_info_url() ); ?>">Descubre las ventajas del Club EMDO</a>
+		</aside>
+		<?php if ( $checkout ) : ?></td></tr><?php endif; ?>
 		<?php
 	}
 
@@ -166,7 +186,32 @@ final class MDO_Club {
 		.mdo-reward-preview{display:flex;flex-direction:column;align-items:flex-start;gap:4px;background:#f0f5ed;border:1px solid #d7e5d1;border-radius:9px;padding:12px 14px;color:#28533a;font-size:14px;line-height:1.4;text-align:left}
 		.mdo-reward-preview--product{margin:12px 0 16px}.mdo-reward-heading{display:flex;align-items:center;gap:7px}.mdo-reward-heading strong{color:inherit;font-size:14px;font-weight:650}.mdo-reward-icon{flex:none;vertical-align:middle}.mdo-reward-preview small{font-size:12px;color:#42624b;font-weight:400}.mdo-reward-preview a{font-size:12px;color:#28533a;text-decoration:underline;text-underline-offset:2px}
 		.mdo-reward-preview--catalog{display:flex;align-items:center;justify-content:center;gap:4px;color:#28533a;font-size:12px;line-height:1.35;margin:4px 0 6px;text-align:center;white-space:normal}.mdo-reward-preview--catalog .mdo-reward-icon{width:14px;height:14px}.mdo-reward-preview--catalog span{min-width:0}.mdo-reward-preview .woocommerce-Price-amount,.mdo-reward-preview--catalog .woocommerce-Price-amount{color:inherit!important;font-size:inherit!important;white-space:nowrap}
-		.mdo-reward-preview--home .mdo-reward-preview{padding:22px 24px;gap:8px}.mdo-reward-preview--home p{margin:0}.mdo-reward-preview--home strong{font-size:18px}.mdo-reward-cart th{padding:8px 0!important;border:0!important}.mdo-reward-preview--cart{margin:0;width:100%;box-sizing:border-box}.mdo-reward-preview--cart strong{font-size:13px}
+		.mdo-reward-preview--home .mdo-reward-preview{padding:22px 24px;gap:8px}.mdo-reward-preview--home p{margin:0}.mdo-reward-preview--home strong{font-size:18px}
+		/* Do not inherit the white currency, uppercase or half-width table styles of the dark totals. */
+		html body.woocommerce-checkout #order_review .shop_table tr.mdo-reward-cart{display:table-row!important}
+		html body.woocommerce-checkout #order_review .shop_table tr.mdo-reward-cart>td{display:table-cell!important;padding:8px 0!important;border:0!important;text-align:left!important}
+		html body.woocommerce-checkout #order_review .shop_table tr.mdo-reward-cart>td::before{display:none!important;content:none!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart{
+			display:flex!important;flex-direction:column;align-items:stretch;gap:7px;box-sizing:border-box;
+			width:100%!important;max-width:100%!important;min-width:0;margin:0 0 12px!important;
+			padding:14px!important;background:#f0f5ed!important;border:1px solid #d7e5d1!important;border-radius:10px;
+			color:#244634!important;-webkit-text-fill-color:#244634!important;text-align:left!important;text-transform:none!important;
+			font-size:14px!important;line-height:1.45!important;letter-spacing:normal!important;float:none!important;
+		}
+		html body.woocommerce-checkout #order_review .shop_table .mdo-reward-preview--cart{margin:0!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart :is(.mdo-reward-heading,.mdo-reward-order-heading,.mdo-reward-order-label,.mdo-reward-order-amount,.mdo-reward-order-copy,.mdo-reward-order-note,a,.woocommerce-Price-amount,bdi,.woocommerce-Price-currencySymbol){
+			color:#244634!important;-webkit-text-fill-color:#244634!important;text-transform:none!important;letter-spacing:normal!important;text-align:left!important;opacity:1!important;
+		}
+		.mdo-reward-preview--cart .mdo-reward-heading{align-items:flex-start!important;gap:9px}
+		.mdo-reward-preview--cart .mdo-reward-icon{width:20px;height:20px;margin-top:1px}
+		.mdo-reward-preview--cart .mdo-reward-order-heading{min-width:0}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart .mdo-reward-order-label{display:block!important;font-size:13px!important;font-weight:600!important;line-height:1.4!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart .mdo-reward-order-amount{display:block!important;font-size:24px!important;font-weight:750!important;line-height:1.2!important;margin-top:3px!important;white-space:nowrap!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart .mdo-reward-order-amount :is(.woocommerce-Price-amount,bdi,.woocommerce-Price-currencySymbol){display:inline!important;font-size:inherit!important;font-weight:inherit!important;line-height:inherit!important;white-space:nowrap!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart p{margin:0!important;padding:0!important;font-size:13px!important;line-height:1.45!important;font-weight:400!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart .mdo-reward-order-note{font-size:12px!important;color:#42624b!important;-webkit-text-fill-color:#42624b!important}
+		html body :is(.cart_totals,#order_review .shop_table) .mdo-reward-preview--cart a{display:inline!important;align-self:flex-start;max-width:100%;width:auto!important;padding:0!important;margin:0!important;background:transparent!important;border:0!important;box-shadow:none!important;font-weight:600!important;font-size:13px!important;line-height:1.4!important;text-decoration:underline!important;white-space:normal!important}
+
 		@media(max-width:480px){.mdo-reward-preview--catalog{font-size:11px;gap:3px}.mdo-reward-preview--product{padding:10px 12px}}
 		</style>
 		<?php
