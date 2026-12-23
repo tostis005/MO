@@ -1,0 +1,69 @@
+name: Audit Club EMDO order reward responsive on production
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/audit-club-emdo-order-reward-20261223.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  responsive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check cart and classic checkout in isolated guest sessions
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock puppeteer-core@24 >/dev/null
+          node <<'NODE'
+          const puppeteer = require('puppeteer-core');
+          const origin = 'https://www.elmercadodeorigen.com';
+          const assert = (condition, message) => { if (!condition) throw new Error(message); };
+          (async () => {
+            const browser = await puppeteer.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
+            try {
+              for (const width of [1440,390]) {
+                const session = await browser.createBrowserContext();
+                try {
+                  const page = await session.newPage();
+                  await page.setViewport({width,height:900,isMobile:width===390,hasTouch:width===390});
+                  // Test one in-stock public product; no order is submitted, no account used.
+                  await page.goto(origin+'/tienda/?add-to-cart=12825',{waitUntil:'domcontentloaded',timeout:60000});
+                  await page.goto(origin+'/carrito/',{waitUntil:'domcontentloaded',timeout:60000});
+                  for (const view of ['cart','checkout']) {
+                    if (view === 'checkout') await page.goto(origin+'/finalizar-compra/',{waitUntil:'domcontentloaded',timeout:60000});
+                    await page.waitForSelector('.mdo-reward-preview--cart .mdo-reward-order-amount',{visible:true,timeout:60000});
+                    const result = await page.evaluate(view => {
+                      const card = document.querySelector('.mdo-reward-preview--cart');
+                      const amount = card.querySelector('.mdo-reward-order-amount');
+                      const currency = amount.querySelector('.woocommerce-Price-currencySymbol');
+                      const label = card.querySelector('.mdo-reward-order-label');
+                      const reference = view==='cart' ? card.parentElement : card.closest('td');
+                      const rect = card.getBoundingClientRect(), parent = reference.getBoundingClientRect();
+                      const parentStyle = getComputedStyle(reference);
+                      const available = parent.width - parseFloat(parentStyle.paddingLeft) - parseFloat(parentStyle.paddingRight) - parseFloat(parentStyle.borderLeftWidth) - parseFloat(parentStyle.borderRightWidth);
+                      const styles = element => {const s=getComputedStyle(element);return {color:s.color,fill:s.webkitTextFillColor,transform:s.textTransform,font:s.fontSize};};
+                      return {text:card.innerText,amount:amount.innerText,width:rect.width,available,left:rect.left,right:rect.right,viewport:document.documentElement.clientWidth,cardScroll:card.scrollWidth,cardClient:card.clientWidth,background:getComputedStyle(card).backgroundColor,amountStyle:styles(amount),currencyStyle:styles(currency),labelStyle:styles(label),insideTable:!!card.closest('table'),span:card.closest('td')?.colSpan,orderTotal:!!document.querySelector('.order-total')};
+                    },view);
+                    console.log('CLUB_REWARD_GEOMETRY='+JSON.stringify({view,width,...result}));
+                    assert(result.orderTotal, view+': order total must remain visible');
+                    assert(result.width>=result.available-3 && result.width<=result.available+3, view+': reward does not fill available width');
+                    assert(result.left>=-1 && result.right<=result.viewport+1 && result.cardScroll<=result.cardClient+2, view+': card overflows viewport');
+                    assert(result.background==='rgb(240, 245, 237)', view+': unexpected reward background');
+                    for (const s of [result.amountStyle,result.currencyStyle,result.labelStyle]) {
+                      assert(s.color==='rgb(36, 70, 52)' && s.fill==='rgb(36, 70, 52)', view+': reward has incorrect contrast');
+                      assert(s.transform==='none', view+': reward inherits uppercase');
+                    }
+                    assert(result.text.includes('Recuerda iniciar sesión') && result.text.includes('sin gastos de envío'), view+': qualification missing');
+                    assert(result.amount.includes('0,29'), view+': expected 1% estimate for 28.50 EUR test product');
+                    assert(view==='cart' ? !result.insideTable : result.insideTable && result.span===2, view+': wrong card placement');
+                  }
+                } finally { await session.close(); }
+              }
+              console.log('CLUB_EMDO_RESPONSIVE_OK');
+            } finally { await browser.close(); }
+          })().catch(error=>{console.error(error);process.exit(1);});
+          NODE
