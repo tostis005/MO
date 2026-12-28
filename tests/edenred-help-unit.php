@@ -16,6 +16,8 @@ class Fake_Cart {
 }
 function WC() { return (object) ['cart' => new Fake_Cart()]; }
 function add_action($name, $callback, $priority=10): void { $GLOBALS['hooks'][$name] = [$callback, $priority]; }
+function is_cart(): bool { return true; }
+function is_checkout(): bool { return false; }
 function is_order_received_page(): bool { return $GLOBALS['received']; }
 function is_checkout_pay_page(): bool { return $GLOBALS['pay']; }
 function wc_get_account_endpoint_url($name): string { return 'https://example.test/mi-cuenta/' . $name . '/'; }
@@ -35,6 +37,10 @@ assert_notice(count($hooks) === 3 && isset($hooks['woocommerce_proceed_to_checko
 assert_notice($hooks['woocommerce_proceed_to_checkout'][1] < 10, 'Cart notice comes before checkout button');
 $_SERVER['REQUEST_URI'] = $uri;
 $markup = render_notice();
+assert_notice((bool) preg_match('~<summary>[^\n]*</summary>~', $markup), 'Summary is kept on a single line to prevent wpautop breaks');
+assert_notice($hooks['wp_head'][1] === PHP_INT_MAX, 'Scoped styles load after theme and Club styles');
+ob_start(); emdo_edenred_help_styles(); $styles=ob_get_clean();
+assert_notice(str_contains($styles,'data-version="1.1.0"') && str_contains($styles,'-webkit-text-fill-color') && str_contains($styles,'list-style:decimal outside!important'), 'Styles explicitly fix contrast and numbering');
 foreach (['<details class="emdo-edenred-help">','<summary>','Edenred o Ticket Restaurant','100 €','puede variar','dentro del límite autorizado','10 €','Usar saldo Club EMDO','sustituye tu carrito actual','/mi-cuenta/monedero/'] as $needle) {
 	assert_notice(str_contains($markup,$needle), 'Missing expected notice content: ' . $needle);
 }
