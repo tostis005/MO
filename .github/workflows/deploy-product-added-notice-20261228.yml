@@ -1,0 +1,184 @@
+name: Validate and deploy product confirmation layout
+on:
+  pull_request:
+    paths:
+      - 'elmercadodeorigen-child/inc/professional-finish.php'
+      - '.github/workflows/deploy-product-added-notice-20261228.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'elmercadodeorigen-child/inc/professional-finish.php'
+      - '.github/workflows/deploy-product-added-notice-20261228.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-product-added-notice-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax
+        run: |
+          php -l elmercadodeorigen-child/inc/professional-finish.php
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy only to verified production host with rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          scp=(scp -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -P "$port")
+          remote="/tmp/emdo-product-added-notice-${GITHUB_RUN_ID}.php"
+          sshpass -e "${scp[@]}" elmercadodeorigen-child/inc/professional-finish.php "$USER@$HOST:$remote"
+          trap 'sshpass -e "${ssh[@]}" "$USER@$HOST" "rm -f -- $remote" >/dev/null 2>&1 || true' EXIT
+          sshpass -e "${ssh[@]}" "$USER@$HOST" "sh -s -- '$remote'" <<'REMOTE'
+          set -eu
+          source="$1"
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          dest="$root/wp-content/themes/elmercadodeorigen-child/inc/professional-finish.php"
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          test -f "$dest"
+          url=$("$php" -d memory_limit=512M "$wp" option get siteurl --path="$root" --skip-plugins --skip-themes --allow-root)
+          case "$url" in
+            https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
+            *) echo 'Unknown site; refusing deployment'; exit 5 ;;
+          esac
+          "$php" -l "$source"
+          verify() {
+            "$php" -l "$dest"
+            "$php" -d memory_limit=512M "$wp" eval '
+              if (get_stylesheet() !== "elmercadodeorigen-child" || !class_exists("WooCommerce")) { exit(4); }
+              if (!in_array(get_stylesheet_directory() . "/inc/professional-finish.php", get_included_files(), true)) { exit(5); }
+              echo "PRODUCT_NOTICE_THEME_LOADED" . PHP_EOL;
+            ' --path="$root" --allow-root
+          }
+          backup=""
+          if [ -f "$dest" ]; then
+            if cmp -s "$dest" "$source"; then verify; exit 0; fi
+            # Upgrade only the exact previously deployed, repository-verified file.
+            old_blob=$("$php" -r '$x=file_get_contents($argv[1]); echo sha1("blob ".strlen($x).chr(0).$x);' "$dest")
+            test "$old_blob" = "c2b6f34a58caea48aaff9ea67683674873751b3c" || { echo 'Unexpected previous version; refusing overwrite'; exit 7; }
+            backup=$(mktemp /tmp/emdo-edenred-backup.XXXXXXXX)
+            cp "$dest" "$backup"
+          fi
+          pending="$dest.pending"
+          install -m 0644 "$source" "$pending"
+          mv -f "$pending" "$dest"
+          if ! cmp -s "$source" "$dest" || ! verify; then
+            if [ -n "$backup" ]; then install -m 0644 "$backup" "$pending"; mv -f "$pending" "$dest"; rm -f "$backup"; else rm -f "$dest"; fi
+            echo 'Failed verification; previous state restored' >&2
+            exit 1
+          fi
+          if [ -n "$backup" ]; then rm -f "$backup"; fi
+          echo 'PRODUCTION_INSTALL_VERIFIED'
+          REMOTE
+      - name: Verify actual add-to-cart notice at desktop and mobile widths
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock puppeteer-core@24 >/dev/null
+          mkdir -p notice-visuals
+          node <<'NODE'
+          const puppeteer = require('puppeteer-core');
+          const origin='https://www.elmercadodeorigen.com';
+          const assert=(v,m)=>{if(!v)throw new Error(m)};
+          (async()=>{
+            const browser=await puppeteer.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
+            try{
+              for(const width of [1440,768,390,320]){
+                const session=await browser.createBrowserContext();
+                try{
+                  const page=await session.newPage();
+                  await page.setViewport({width,height:900,deviceScaleFactor:1,isMobile:width<600,hasTouch:width<600});
+                  await page.goto(origin+'/producto/10-kg-de-hortalizas-frescas/',{waitUntil:'domcontentloaded',timeout:60000});
+                  const button=await page.waitForSelector('form.cart .single_add_to_cart_button',{visible:true,timeout:30000});
+                  await button.click();
+                  const selector='.woocommerce-message[role="alert"]:has(> a.button.wc-forward)';
+                  await page.waitForSelector(selector,{visible:true,timeout:60000});
+                  const notice=await page.$(selector);
+                  await notice.evaluate(el=>el.scrollIntoView({block:'center'}));
+                  const inspect=()=>notice.evaluate(el=>{
+                    const a=el.querySelector('a.button.wc-forward'),s=getComputedStyle(el),b=getComputedStyle(a),r=el.getBoundingClientRect(),q=a.getBoundingClientRect();
+                    const range=document.createRange();range.selectNodeContents(a);const text=range.getBoundingClientRect();
+                    return {display:s.display,background:s.backgroundColor,color:s.webkitTextFillColor,buttonColor:b.webkitTextFillColor,whiteSpace:b.whiteSpace,noticeWidth:r.width,noticeHeight:r.height,buttonWidth:q.width,buttonHeight:q.height,textHeight:text.height,lineHeight:parseFloat(b.lineHeight),inside:q.left>=r.left&&q.right<=r.right&&q.top>=r.top&&q.bottom<=r.bottom,overflow:el.scrollWidth>el.clientWidth+2,buttonOverflow:a.scrollWidth>a.clientWidth+2,href:a.href,viewport:document.documentElement.clientWidth};
+                  });
+                  const check=(d)=>{
+                    assert(d.display==='grid'&&d.background==='rgb(240, 245, 237)', 'Old stylesheet: '+JSON.stringify(d));
+                    assert(d.color==='rgb(36, 70, 52)'&&d.buttonColor==='rgb(255, 255, 255)','Contrast');
+                    assert(d.whiteSpace==='nowrap'&&d.textHeight<=d.lineHeight+3,'Button wrapped');
+                    assert(d.buttonHeight>=44&&d.buttonWidth>=90&&d.inside&&!d.overflow&&!d.buttonOverflow,'Button geometry: '+JSON.stringify(d));
+                    assert(d.noticeWidth<=d.viewport&&d.href.includes('/carrito/'),'Notice width or link');
+                  };
+                  check(await inspect());
+                  await notice.screenshot({path:'notice-visuals/actual-'+width+'.png'});
+                  // Preserve the real WooCommerce markup, but exercise the long
+                  // product-name case from the report without adding another item.
+                  await notice.evaluate(el=>{
+                    const text=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());
+                    if(!text)throw new Error('WooCommerce notice text missing');
+                    text.textContent='“Jamón de bellota 100% ibérico Montjam (brida negra)” se ha añadido a tu carrito. ';
+                  });
+                  const data=await inspect();check(data);
+                  console.log('PRODUCT_NOTICE_OK',width,JSON.stringify(data));
+                  await notice.screenshot({path:'notice-visuals/long-title-'+width+'.png'});
+                  // No checkout or order submission. Verify only the cart link.
+                  await notice.$eval('a.button.wc-forward',a=>a.click());
+                  await page.waitForFunction(()=>location.pathname.includes('/carrito/'),{timeout:30000});
+                }finally{await session.close()}
+              }
+            }finally{await browser.close()}
+          })().catch(e=>{console.error(e);process.exit(1)});
+          NODE
+      - name: Save visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-notice-visuals
+          path: notice-visuals/
