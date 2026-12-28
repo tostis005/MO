@@ -172,6 +172,102 @@ add_action(
 				max-width: min(420px, calc(100vw - 28px));
 			}
 
+
+			/* Confirmación en ficha de producto: no es un aviso flotante.
+			   La cuadrícula reserva el ancho del botón incluso con nombres largos. */
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"]:has(> a.button.wc-forward) {
+				box-sizing: border-box;
+				display: grid !important;
+				grid-template-columns: 20px minmax(0, 1fr) max-content;
+				align-items: center !important;
+				gap: 12px 14px;
+				width: 100% !important;
+				max-width: 780px !important;
+				min-width: 0 !important;
+				margin: 12px auto 16px !important;
+				padding: 14px 16px !important;
+				background: #f0f5ed !important;
+				border: 1px solid #c5d8c4 !important;
+				border-radius: 12px !important;
+				box-shadow: none !important;
+				color: #244634 !important;
+				-webkit-text-fill-color: #244634 !important;
+				font-size: 15px !important;
+				font-weight: 550 !important;
+				line-height: 1.5 !important;
+				text-align: left !important;
+				word-break: normal !important;
+				overflow-wrap: anywhere !important;
+			}
+
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"]:has(> a.button.wc-forward)::before {
+				grid-column: 1;
+				grid-row: 1;
+				position: static !important;
+				margin: 0 !important;
+				color: #28513c !important;
+				-webkit-text-fill-color: #28513c !important;
+				font-size: 18px !important;
+				line-height: 1 !important;
+			}
+
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"]:has(> a.button.wc-forward)::after {
+				display: none !important;
+			}
+
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"] > a.button.wc-forward {
+				grid-column: 3;
+				grid-row: 1;
+				display: inline-flex !important;
+				align-items: center !important;
+				justify-content: center !important;
+				width: auto !important;
+				min-width: max-content !important;
+				max-width: none !important;
+				min-height: 44px !important;
+				height: auto !important;
+				float: none !important;
+				margin: 0 !important;
+				padding: 10px 18px !important;
+				background: #28513c !important;
+				border: 1px solid #28513c !important;
+				border-radius: 8px !important;
+				color: #fff !important;
+				-webkit-text-fill-color: #fff !important;
+				font-size: 14px !important;
+				font-weight: 700 !important;
+				line-height: 1.25 !important;
+				white-space: nowrap !important;
+				word-break: normal !important;
+				overflow-wrap: normal !important;
+				text-decoration: none !important;
+			}
+
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"] > a.button.wc-forward:hover {
+				background: #173f32 !important;
+				border-color: #173f32 !important;
+			}
+
+			html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"] > a.button.wc-forward:focus-visible {
+				outline: 2px solid #244634 !important;
+				outline-offset: 3px;
+			}
+
+			@media (max-width: 599px) {
+				html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"]:has(> a.button.wc-forward) {
+					grid-template-columns: 20px minmax(0, 1fr);
+					gap: 9px 10px;
+					padding: 12px !important;
+					font-size: 14px !important;
+				}
+
+				html body.elmercado-child-theme.single-product .woocommerce-message[role="alert"] > a.button.wc-forward {
+					grid-column: 2;
+					grid-row: 2;
+					justify-self: start;
+				}
+			}
+
 			@media (max-width: 767px) {
 				body.elmercado-child-theme.woocommerce-shop .emo-vendor-filter {
 					grid-template-columns: minmax(0, 1fr) !important;
