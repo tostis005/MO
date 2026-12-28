@@ -1,0 +1,169 @@
+name: Validate and deploy Edenred payment help
+on:
+  pull_request:
+    paths:
+      - 'mu-plugins/emdo-edenred-help-20261228.php'
+      - 'tests/edenred-help-unit.php'
+      - '.github/workflows/deploy-edenred-help-20261228.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mu-plugins/emdo-edenred-help-20261228.php'
+      - 'tests/edenred-help-unit.php'
+      - '.github/workflows/deploy-edenred-help-20261228.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: emdo-edenred-help-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax and rendering regression
+        run: |
+          php -l mu-plugins/emdo-edenred-help-20261228.php
+          php -l tests/edenred-help-unit.php
+          php tests/edenred-help-unit.php
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      HOST: ${{ secrets.STAGING_HOST }}
+      PORT: ${{ secrets.STAGING_PORT }}
+      USER: ${{ secrets.STAGING_USER }}
+      SSHPASS: ${{ secrets.STAGING_PASSWORD }}
+      KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy only to verified production host with rollback
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "${HOST:?}" "${USER:?}" "${SSHPASS:?}" "${KNOWN_HOSTS:?Verified SSH host key required}"
+          port="${PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass >/dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # The dedicated hosting pin may use a different DNS alias or port notation.
+          # Compare public key material against the existing trusted secret; never
+          # trust a newly discovered key and never disable host verification.
+          ssh-keyscan -T 10 -p "$port" "$HOST" > /tmp/emdo-presented-host-keys 2>/dev/null || true
+          python3 - <<'PY'
+          import os, pathlib, sys
+          def keys(lines):
+              result = set()
+              for line in lines.splitlines():
+                  p = line.split()
+                  if len(p) >= 3 and not p[0].startswith(('#', '@')) and p[1].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                      result.add((p[1], p[2]))
+              return result
+          pins = keys(os.environ['KNOWN_HOSTS'].replace('\\n', '\n'))
+          observed = keys(pathlib.Path('/tmp/emdo-presented-host-keys').read_text())
+          matches = pins & observed
+          print('Configured host key count:', len(pins))
+          print('Presented host key count:', len(observed))
+          print('Matching pinned key count:', len(matches))
+          if not matches:
+              sys.exit('No verified host key matches; obtain the current fingerprint from hosting support before deploying.')
+          pathlib.Path.home().joinpath('.ssh/known_hosts').write_text(''.join('emdo-pinned-host ' + a + ' ' + b + '\n' for a,b in sorted(matches)))
+          print('HOST_PIN_MATCH_CONFIRMED')
+          PY
+          chmod 600 ~/.ssh/known_hosts
+          ssh=(ssh -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -p "$port")
+          scp=(scp -o HostKeyAlias=emdo-pinned-host -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o ConnectTimeout=15 -P "$port")
+          remote="/tmp/emdo-edenred-help-${GITHUB_RUN_ID}.php"
+          sshpass -e "${scp[@]}" mu-plugins/emdo-edenred-help-20261228.php "$USER@$HOST:$remote"
+          trap 'sshpass -e "${ssh[@]}" "$USER@$HOST" "rm -f -- $remote" >/dev/null 2>&1 || true' EXIT
+          sshpass -e "${ssh[@]}" "$USER@$HOST" "sh -s -- '$remote'" <<'REMOTE'
+          set -eu
+          source="$1"
+          root='/var/www/vhosts/wizardly-shockley.82-223-25-247.plesk.page/httpdocs'
+          dest="$root/wp-content/mu-plugins/emdo-edenred-help-20261228.php"
+          php='/opt/plesk/php/8.2/bin/php'
+          wp='/usr/local/bin/wp'
+          test -f "$root/wp-config.php"
+          test -d "$root/wp-content/mu-plugins"
+          url=$("$php" -d memory_limit=512M "$wp" option get siteurl --path="$root" --skip-plugins --skip-themes --allow-root)
+          case "$url" in
+            https://www.elmercadodeorigen.com|https://elmercadodeorigen.com) ;;
+            *) echo 'Unknown site; refusing deployment'; exit 5 ;;
+          esac
+          "$php" -l "$source"
+          verify() {
+            "$php" -d memory_limit=512M "$wp" eval '
+              if (!class_exists("WooCommerce") || !function_exists("emdo_edenred_help_available") || !emdo_edenred_help_available()) { exit(4); }
+              if (8 !== has_action("woocommerce_proceed_to_checkout", "emdo_edenred_help_render")
+                  || 10 !== has_action("woocommerce_review_order_before_payment", "emdo_edenred_help_render")) { exit(5); }
+              $page = get_post((int)get_option("woocommerce_checkout_page_id"));
+              if (!$page || !has_shortcode($page->post_content, "woocommerce_checkout")) { exit(6); }
+              echo "EDENRED_HELP_HOOKS_AND_CLUB_WALLET_VERIFIED" . PHP_EOL;
+            ' --path="$root" --allow-root
+          }
+          if [ -f "$dest" ]; then
+            cmp -s "$dest" "$source" || { echo 'Unexpected existing plugin; refusing overwrite'; exit 7; }
+            verify
+            exit 0
+          fi
+          pending="$dest.pending"
+          install -m 0644 "$source" "$pending"
+          mv -f "$pending" "$dest"
+          if ! cmp -s "$source" "$dest" || ! verify; then
+            rm -f "$dest"
+            echo 'Failed verification; new plugin removed' >&2
+            exit 1
+          fi
+          echo 'PRODUCTION_INSTALL_VERIFIED'
+          REMOTE
+      - name: Verify public cart and checkout without placing an order
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock puppeteer-core@24 >/dev/null
+          node <<'NODE'
+          const puppeteer = require('puppeteer-core');
+          const origin = 'https://www.elmercadodeorigen.com';
+          const assert = (v, message) => { if (!v) throw new Error(message); };
+          (async () => {
+            const browser = await puppeteer.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
+            try {
+              for (const width of [1440,390]) {
+                const session = await browser.createBrowserContext();
+                try {
+                  const page = await session.newPage();
+                  await page.setViewport({width,height:900,isMobile:width===390,hasTouch:width===390});
+                  await page.goto(origin+'/tienda/?add-to-cart=12825',{waitUntil:'domcontentloaded',timeout:60000});
+                  for (const path of ['/carrito/','/finalizar-compra/']) {
+                    await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:60000});
+                    await page.waitForSelector('.emdo-edenred-help > summary',{visible:true,timeout:40000});
+                    assert(await page.$$eval('.emdo-edenred-help',els=>els.length)===1,'Duplicate help notice');
+                    assert(await page.$eval('.emdo-edenred-help',el=>!el.open),'Help must start collapsed');
+                    const summary = await page.$('.emdo-edenred-help > summary');
+                    await summary.evaluate(el=>el.scrollIntoView({block:'center'}));
+                    // Native disclosure: verify the browser opens/closes it from keyboard.
+                    await summary.focus();
+                    await page.keyboard.press('Enter');
+                    assert(await page.$eval('.emdo-edenred-help',el=>el.open),'Disclosure did not open');
+                    const result = await page.$eval('.emdo-edenred-help',el=>({
+                      text:el.innerText,link:el.querySelector('a').href,
+                      fits:el.getBoundingClientRect().right<=document.documentElement.clientWidth+1 && el.scrollWidth<=el.clientWidth+2
+                    }));
+                    assert(result.text.includes('100 €') && result.text.includes('Usar saldo Club EMDO'),'Instructions missing');
+                    assert(result.link.includes('monedero'),'Wallet link missing');
+                    assert(result.fits,'Notice overflows viewport');
+                    await summary.focus();
+                    await page.keyboard.press('Enter');
+                    assert(await page.$eval('.emdo-edenred-help',el=>!el.open),'Disclosure did not close');
+                    if (path.includes('finalizar')) assert(await page.$('#place_order'),'Checkout submit missing');
+                    console.log('EDENRED_HELP_PUBLIC_OK',path,width);
+                  }
+                } finally { await session.close(); }
+              }
+            } finally { await browser.close(); }
+          })().catch(error=>{console.error(error);process.exit(1);});
+          NODE
