@@ -31,7 +31,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     env:
       HOST: ${{ secrets.STAGING_HOST }}
       PORT: ${{ secrets.STAGING_PORT }}
@@ -98,26 +98,31 @@ jobs:
           verify() {
             "$php" -d memory_limit=512M "$wp" eval '
               if (!class_exists("WooCommerce") || !function_exists("emdo_edenred_help_available") || !emdo_edenred_help_available()) { exit(4); }
-              if (8 !== has_action("woocommerce_proceed_to_checkout", "emdo_edenred_help_render")
+              if (PHP_INT_MAX !== has_action("wp_head", "emdo_edenred_help_styles") || 8 !== has_action("woocommerce_proceed_to_checkout", "emdo_edenred_help_render")
                   || 10 !== has_action("woocommerce_review_order_before_payment", "emdo_edenred_help_render")) { exit(5); }
               $page = get_post((int)get_option("woocommerce_checkout_page_id"));
               if (!$page || !has_shortcode($page->post_content, "woocommerce_checkout")) { exit(6); }
               echo "EDENRED_HELP_HOOKS_AND_CLUB_WALLET_VERIFIED" . PHP_EOL;
             ' --path="$root" --allow-root
           }
+          backup=""
           if [ -f "$dest" ]; then
-            cmp -s "$dest" "$source" || { echo 'Unexpected existing plugin; refusing overwrite'; exit 7; }
-            verify
-            exit 0
+            if cmp -s "$dest" "$source"; then verify; exit 0; fi
+            # Upgrade only the exact previously deployed, repository-verified file.
+            old_blob=$("$php" -r '$x=file_get_contents($argv[1]); echo sha1("blob ".strlen($x).chr(0).$x);' "$dest")
+            test "$old_blob" = "b96a7b80cc71cdb9bc5f830b65c6b981fa75bd02" || { echo 'Unexpected previous version; refusing overwrite'; exit 7; }
+            backup=$(mktemp /tmp/emdo-edenred-backup.XXXXXXXX)
+            cp "$dest" "$backup"
           fi
           pending="$dest.pending"
           install -m 0644 "$source" "$pending"
           mv -f "$pending" "$dest"
           if ! cmp -s "$source" "$dest" || ! verify; then
-            rm -f "$dest"
-            echo 'Failed verification; new plugin removed' >&2
+            if [ -n "$backup" ]; then install -m 0644 "$backup" "$pending"; mv -f "$pending" "$dest"; rm -f "$backup"; else rm -f "$dest"; fi
+            echo 'Failed verification; previous state restored' >&2
             exit 1
           fi
+          if [ -n "$backup" ]; then rm -f "$backup"; fi
           echo 'PRODUCTION_INSTALL_VERIFIED'
           REMOTE
       - name: Verify public cart and checkout without placing an order
@@ -125,10 +130,62 @@ jobs:
         run: |
           set -euo pipefail
           npm install --no-save --no-package-lock puppeteer-core@24 >/dev/null
+          mkdir -p checkout-visuals
           node <<'NODE'
           const puppeteer = require('puppeteer-core');
           const origin = 'https://www.elmercadodeorigen.com';
           const assert = (v, message) => { if (!v) throw new Error(message); };
+          const geometry = () => {
+            const card = document.querySelector('.mdo-reward-preview--cart');
+            const help = document.querySelector('.emdo-edenred-help');
+            const summary = help.querySelector('summary'), body = help.querySelector('.emdo-edenred-help__body');
+            const money = card.querySelector('.mdo-reward-order-amount');
+            const color = e => {const s=getComputedStyle(e);return s.webkitTextFillColor || s.color;};
+            const r = e => {const b=e.getBoundingClientRect();return {x:b.x,y:b.y,w:b.width,h:b.height,right:b.right,bottom:b.bottom,scroll:e.scrollWidth,client:e.clientWidth};};
+            return {
+              version:document.querySelector('#emdo-edenred-help-css')?.dataset.version,
+              viewport:document.documentElement.clientWidth, card:r(card), heading:r(card.querySelector('.mdo-reward-heading')),
+              summary:r(summary), help:r(help), body:r(body), open:help.open, bodyDisplay:getComputedStyle(body).display,
+              cardBg:getComputedStyle(card).backgroundColor, bodyBg:getComputedStyle(help).backgroundColor,
+              rewardColors:[card.querySelector('.mdo-reward-order-label'),money,money.querySelector('.woocommerce-Price-currencySymbol'),card.querySelector('.mdo-reward-order-copy')].map(color),
+              helpColors:[summary.querySelector('strong'),body.querySelector('p'),body.querySelector('li')].map(color),
+              noteColor:color(body.querySelector('.emdo-edenred-help__note')),
+              linkColor:color(body.querySelector('a')),linkBg:getComputedStyle(body.querySelector('a')).backgroundColor,
+              marker:getComputedStyle(body.querySelector('li')).listStyleType,
+              breaks:[...help.querySelectorAll('summary br')].filter(e=>getComputedStyle(e).display!=='none').length,
+              rewardBreaks:[...card.querySelectorAll('.mdo-reward-heading br')].filter(e=>getComputedStyle(e).display!=='none').length,
+              amount:money.innerText, text:help.innerText, link:body.querySelector('a').href
+            };
+          };
+          const check = (s, open, name) => {
+            assert(s.version==='1.1.0',name+' old stylesheet');
+            assert(s.open===open,name+' wrong disclosure state');
+            assert(s.summary.h>=44 && s.summary.h<=100,name+' oversized or inaccessible summary: '+s.summary.h);
+            assert(s.heading.h<=58,name+' oversized reward heading: '+s.heading.h);
+            assert(s.card.h<=265,name+' oversized reward card: '+s.card.h);
+            assert(s.breaks===0&&s.rewardBreaks===0,name+' visible injected line breaks');
+            assert(s.cardBg==='rgb(240, 245, 237)'&&s.bodyBg==='rgb(250, 247, 239)',name+' wrong backgrounds');
+            assert(s.rewardColors.every(v=>v==='rgb(36, 70, 52)'),name+' reward contrast: '+s.rewardColors);
+            assert(s.helpColors.every(v=>v==='rgb(36, 70, 52)'),name+' help contrast: '+s.helpColors);
+            assert(s.noteColor==='rgb(75, 61, 35)',name+' note contrast');
+            assert(s.linkColor==='rgb(255, 255, 255)' && ['rgb(40, 81, 60)','rgb(30, 59, 44)'].includes(s.linkBg),name+' link contrast');
+            assert(s.marker==='decimal',name+' numbered steps missing');
+            assert([s.card,s.help].every(r=>r.x>=-1&&r.right<=s.viewport+1&&r.scroll<=r.client+2),name+' horizontal overflow');
+            assert(open?s.bodyDisplay!=='none'&&s.body.h>0:s.bodyDisplay==='none'&&s.body.h===0,name+' body visibility mismatch');
+            assert(s.amount.includes('0,29'),name+' unexpected reward calculation');
+            if(open) assert(s.text.includes('100 €')&&s.text.includes('Usar saldo Club EMDO')&&s.link.includes('monedero'),name+' help instructions missing');
+          };
+          // Capture the two cards together, not just individual text or a DOM test.
+          async function capture(page,name) {
+            const clip=await page.evaluate(()=>{
+              const a=document.querySelector('.mdo-reward-preview--cart').getBoundingClientRect();
+              const b=document.querySelector('.emdo-edenred-help').getBoundingClientRect();
+              const x=Math.max(0,Math.min(a.left,b.left)-8),y=Math.max(0,Math.min(a.top,b.top)+scrollY-8);
+              const right=Math.min(document.documentElement.clientWidth,Math.max(a.right,b.right)+8);
+              return {x,y,width:right-x,height:Math.max(a.bottom,b.bottom)+scrollY-y+8};
+            });
+            await page.screenshot({path:'checkout-visuals/'+name+'.png',clip,captureBeyondViewport:true});
+          }
           (async () => {
             const browser = await puppeteer.launch({headless:true,executablePath:'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
             try {
@@ -136,34 +193,42 @@ jobs:
                 const session = await browser.createBrowserContext();
                 try {
                   const page = await session.newPage();
-                  await page.setViewport({width,height:900,isMobile:width===390,hasTouch:width===390});
+                  await page.setViewport({width,height:900,isMobile:width===390,hasTouch:width===390,deviceScaleFactor:1});
                   await page.goto(origin+'/tienda/?add-to-cart=12825',{waitUntil:'domcontentloaded',timeout:60000});
                   for (const path of ['/carrito/','/finalizar-compra/']) {
                     await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:60000});
                     await page.waitForSelector('.emdo-edenred-help > summary',{visible:true,timeout:40000});
+                    await page.waitForSelector('.mdo-reward-preview--cart .mdo-reward-order-amount',{visible:true,timeout:40000});
+                    const name=path.includes('carrito')?'cart':'checkout';
                     assert(await page.$$eval('.emdo-edenred-help',els=>els.length)===1,'Duplicate help notice');
-                    assert(await page.$eval('.emdo-edenred-help',el=>!el.open),'Help must start collapsed');
-                    const summary = await page.$('.emdo-edenred-help > summary');
+                    const summary=await page.$('.emdo-edenred-help > summary');
                     await summary.evaluate(el=>el.scrollIntoView({block:'center'}));
-                    // Native disclosure: verify the browser opens/closes it from keyboard.
+                    let data=await page.evaluate(geometry);
+                    console.log('CLOSED',name,width,JSON.stringify(data));
+                    await capture(page,name+'-'+width+'-closed');
+                    check(data,false,name+' '+width+' closed');
                     await summary.focus();
                     await page.keyboard.press('Enter');
-                    assert(await page.$eval('.emdo-edenred-help',el=>el.open),'Disclosure did not open');
-                    const result = await page.$eval('.emdo-edenred-help',el=>({
-                      text:el.innerText,link:el.querySelector('a').href,
-                      fits:el.getBoundingClientRect().right<=document.documentElement.clientWidth+1 && el.scrollWidth<=el.clientWidth+2
-                    }));
-                    assert(result.text.includes('100 €') && result.text.includes('Usar saldo Club EMDO'),'Instructions missing');
-                    assert(result.link.includes('monedero'),'Wallet link missing');
-                    assert(result.fits,'Notice overflows viewport');
+                    data=await page.evaluate(geometry);
+                    console.log('OPEN',name,width,JSON.stringify(data));
+                    await capture(page,name+'-'+width+'-open');
+                    check(data,true,name+' '+width+' open');
                     await summary.focus();
                     await page.keyboard.press('Enter');
-                    assert(await page.$eval('.emdo-edenred-help',el=>!el.open),'Disclosure did not close');
-                    if (path.includes('finalizar')) assert(await page.$('#place_order'),'Checkout submit missing');
-                    console.log('EDENRED_HELP_PUBLIC_OK',path,width);
+                    check(await page.evaluate(geometry),false,name+' '+width+' closed again');
+                    if (name==='checkout') assert(await page.$('#place_order'),'Checkout submit missing');
+                    console.log('EDENRED_AND_REWARD_VISUAL_OK',name,width);
                   }
                 } finally { await session.close(); }
               }
             } finally { await browser.close(); }
           })().catch(error=>{console.error(error);process.exit(1);});
           NODE
+      - name: Upload visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkout-visuals
+          path: checkout-visuals/
+          if-no-files-found: ignore
+          retention-days: 7
